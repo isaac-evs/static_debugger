@@ -56,6 +56,10 @@ progress; click **Abort** to stop one early instead of waiting it out.
   code that blocks in a C-level call with no Python trace events (e.g. a
   long `time.sleep()`), which nothing here can interrupt -- use the
   **Abort** button to bail out of the run in that case.
+- **Mining patterns needs Git.** The app itself doesn't, but *Mine more...*
+  runs `git clone`, so Git must be installed (https://git-scm.com/downloads);
+  without it the dialog says so. Mined patterns are kept in
+  `~/.abindebugger/user_patterns.db`, separate from the bundled database.
 - **~200MB app size**, mostly the bundled `patterns.db` (31k+ mined
   bug-fix patterns the search draws from) plus pandas/matplotlib/anthropic.
   Nothing to trim without losing real functionality.

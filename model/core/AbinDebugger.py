@@ -52,6 +52,7 @@ class AbinDebugger(OchiaiDebugger):
         """Constructor Method"""
         super().__init__(collector_class, log)
         self.influence_path: List = []
+        self.influence_scores: Dict[Tuple[str, int], float] = {}
         if susp_threshold:
             self.susp_threshold = susp_threshold
         else:
@@ -89,6 +90,9 @@ class AbinDebugger(OchiaiDebugger):
             new_path.extend(sorted_group)
 
         self.influence_path = new_path
+        # The path only carries the order; keep the Ochiai score behind it so
+        # callers (the UI's suspicious-line view) can show *how* suspicious.
+        self.influence_scores = {(func, lineno): score for func, lineno, score in ranked_events_filtered}
         return self.influence_path
     
     def susp_threshold_filter(self, 

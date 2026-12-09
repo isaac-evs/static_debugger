@@ -1,207 +1,151 @@
----
-title: AbinDebugger — Architecture & How AI Was Integrated
----
+# AbinDebugger: See What the Repairer Sees
 
-# Slide 1 — What AbinDebugger is (30 seconds)
-
-- Automatically finds and fixes bugs in Python functions.
-- Deterministic core engine: fault localization + a local database of
-  mined bug-fix patterns + in-memory candidate testing. **No AI required
-  for this to work at all.**
-- AI is one optional module bolted onto the side, not a rewrite of the
-  core. That separation is the whole story of this deck.
-- Say: *"Everything from here on is about where AI sits in the system
-  and why I drew the boundary where I did — not about prompt
-  engineering."*
+*Developer-advocate deck for software engineers and testers. Each slide has what goes on the slide, a visual, and speaker notes.*
 
 ---
 
-# Slide 2 — Motor principal: el flujo de AbinDebugger (sin IA)
+## Slide 1: Title
 
-**PASO 01 — Localización del Fallo**
-Rastreo directo en ejecución para aislar la línea defectuosa.
+**On the slide**
+- AbinDebugger: automated Python repair, now with its reasoning visible
+- What's new: results you can open, keep and reuse
 
-→
+**Visual:** The app window with all panels open: console on the left, Suspicious lines heatmap, Results, Repaired program.
 
-**PASO 02 — Generación de Patrones**
-Mutación de código basada en ~31k correcciones conocidas.
-
-→
-
-**PASO 03 — Validación en Memoria**
-Ejecución inmediata de pruebas sin interactuar con modelos externos.
-
-- This is the whole engine before any AI is involved — three steps,
-  looped until a candidate passes every test.
-- "Sin interactuar con modelos externos" is the point to land: nothing
-  here calls an LLM. This loop worked exactly like this before I ever
-  touched the AI feature, and it's what AI plugs into later, not what
-  it replaces.
-
-### Antes vs. ahora: cómo se valida un candidato
-
-| | Antes (archivo temporal) | Ahora (validación en memoria) |
-|---|---|---|
-| Dónde corre | Se escribía el candidato a un archivo `.py` en disco (`config.py` aún tiene un `WORKING_DIR` de esa época, ya sin uso) | `compile()` + `exec()` directo en un namespace aislado, nunca toca disco |
-| Riesgo de condición de carrera | Sí — candidatos concurrentes podían pisarse el mismo archivo | Ninguno — cada candidato vive solo en memoria del proceso |
-| Contaminación de `sys.modules` | Posible, si el archivo se importaba como módulo | Imposible — se ejecuta en un `ModuleType` desechable, nunca registrado |
-| Velocidad | Un I/O de disco por candidato probado | Cientos de candidatos por segundo |
-
-- Say: *"This wasn't an AI change — it's a foundational engineering
-  decision this project already made before I started, and it's the
-  reason the search can try hundreds of hypotheses per second instead
-  of being bottlenecked on disk I/O."*
-- Evidence this really happened: `config.py` still carries a dead
-  `WORKING_DIR = MAIN_DIR.joinpath('temp')` that nothing in the current
-  codebase references anymore — a fossil of the old file-based flow.
+**Speaker notes:** The engine could already find and fix single-function bugs. What was missing was visibility: everything it did was buried in a scrolling console. This release is about getting the important artifacts out of the console and into things you can inspect, download and reuse.
 
 ---
 
-# Slide 3 — Optimización: caché del rastreador de fallos
+## Slide 2: The problem, and what shipped
 
-**El problema**
-El rastreador (quien observa cada línea ejecutada para encontrar el
-fallo) creaba un objeto nuevo en memoria por cada línea observada, en
-lugar de reutilizar uno solo por función.
+**On the slide**
+- Before: the fix, the generated tests and the engine's suspicions lived only in the console transcript
+- Now: each is its own panel with its own download
+  - Repaired program (`.py`)
+  - AI-generated test cases (`.csv`)
+  - Suspicious lines (heatmap)
+  - Mine more patterns (from the UI)
+- Also: the console is now white with black text
 
-**La prueba**
-| | Objetos creados |
-|---|---|
-| Antes | 87,566 |
-| Después | 2 |
+**Visual:** Left/right: a wall of console text vs. four separate panels.
 
-**+40,000x menos uso de memoria** — y menos trabajo para el recolector
-de basura de Python en cada corrida.
-
-- Say: *"Esto es un eje distinto a la mejora de velocidad del
-  rastreador (50–100x, de settrace a sys.monitoring) — aquí hablamos
-  de memoria, no de velocidad."*
+**Speaker notes:** For a tester this matters a lot. A test suite or a patch that only exists inside a log can't be reviewed, diffed or put in version control. The rest of the talk goes through these in the order a user meets them, then two bugs we found along the way, then the roadmap.
 
 ---
 
-# Slide 4 — System architecture (show `architecture.mermaid`)
+## Slide 3: Repaired program as a file
 
-- Three entry points, one shared core: `cli.py`, the Flask web UI
-  (`frontend/app.py`), and a desktop app (`frontend/desktop.py`) that's
-  just the Flask app wrapped in a native window via pywebview.
-- All three construct the same `AbinModel` object and call the same
-  methods — no duplicated repair logic anywhere.
-- The repair engine (fault localization → hypothesis generation →
-  in-memory testing) is a closed loop that never talks to an LLM.
-- AI test generation sits **beside** that loop, not inside it — it only
-  ever produces one artifact (a test suite) and hands it off through a
-  single method call.
-- Say: *"Three doors, one house. Pick whichever entry point fits how
-  someone wants to work — the engine underneath doesn't change."*
+**On the slide**
+- New **Repaired program** panel + **Download .py**
+- File is named `<model>_repaired.py` (name sanitized)
+- Contains the whole module; only the target function is repaired
+- Caveat: regenerated from the AST, so comments and the module docstring are not kept
+
+**Visual:** The panel showing the fixed `middle1`, with the Download .py button.
+
+**Speaker notes:** I verified this by executing the downloaded file against the benchmark's own test CSV: all 7 tests pass, including the two that failed before. The comment loss is a real limitation and I'd rather state it than have you find it. It follows from how patches are applied: the engine edits the syntax tree, then prints it back out.
 
 ---
 
-# Slide 5 — Design principle: keep AI at the edge, not the core
+## Slide 4: A bug the new panel exposed
 
-- Everything that decides *whether a patch is correct* stays
-  deterministic: re-run the tests, compare pass/fail. No LLM judgment
-  calls in that path.
-- AI's only job: help produce a better/larger **test suite** before the
-  search starts. It never touches fault localization, patch generation,
-  or which candidate wins.
-- Why this boundary, architecturally:
-  - Keeps the core engine's behavior explainable and reproducible —
-    same tests in, same search, every time.
-  - AI failures (bad key, rate limit, malformed response) degrade
-    gracefully to "you just don't get extra tests" instead of corrupting
-    the repair itself.
-  - Testable in isolation: the AI module has its own inputs/outputs
-    (`TestCaseSuite`) independent of the search engine's internals.
+**On the slide**
+- Found while building it: a program that already passed every test was reported as **"SUCCESSFUL REPAIR"**
+- Cause: the code checked "did we get source back?" before "was it already valid?"
+- For a valid program the engine returns the unchanged source, so it looked like a repair
+- Fix: check `Valid` first, in the UI and the CLI
+- Result: **NO DEFECT FOUND**, and no bogus download
+
+**Visual:** Before/after of the status line for a program with all tests passing.
+
+**Speaker notes:** This had been wrong in the CLI the whole time. Nobody noticed because nobody had a reason to look at the "repaired" output of a program that didn't need repairing. Building a download button for it is what made it obvious: we'd have been offering unrepaired code as a repair.
 
 ---
 
-# Slide 6 — The integration seam: one method, not a framework
+## Slide 5: AI-generated tests, finally visible
 
-- Original scope on the table: a full "Plugin Hub" — subprocess
-  isolation, a stdin/stdout JSON protocol, language-agnostic third-party
-  plugins.
-- I stopped and asked: who actually writes a plugin for this today?
-  Nobody. Adding process lifecycle management and a versioned wire
-  protocol for zero current consumers is complexity with no payoff.
-- What shipped instead: **`AbinModel.inject_tests(df)`** — one method.
-  Validates the incoming DataFrame's shape, appends it to the live test
-  suite, and keeps the search engine's own internal copy
-  (`evaluation_engine.test_suite`) in sync.
-- This is the architectural takeaway to lead with: *start at the
-  smallest interface that solves the real problem; only generalize into
-  a framework once there's a second real consumer asking for it.*
+**On the slide**
+- Before: the LLM's test cases were injected into the suite but never shown
+- Now: a table appears the moment they're generated, with **Download CSV**
+- Shown before the search starts, so they're reviewable even if the repair fails or is aborted
+- The CSV has the same shape as `benchmarks/*.csv`, so it works as a `--tests` file later
+- Malformed rows (wrong number of inputs) are dropped, not passed through
+
+**Visual:** The table with columns `test_cases, expected_output, x: int, ...` and the provider/model in the header.
+
+**Speaker notes:** One LLM call produces two renderings of the same cases: the typed values the engine injects, and the CSV-shaped version for you. Cell values come from an LLM, so the table renders them as plain text, never as markup. I tested this with a stubbed LLM through the real server and round-tripped the export through the project's own CSV parser.
 
 ---
 
-# Slide 7 — Provider abstraction: one interface, three backends
+## Slide 6: Under the hood: one download bridge
 
-- Claude, ChatGPT, and Gemini all have different SDKs and different
-  method names — that's an implementation detail, not something the
-  rest of the system should know about.
-- Pattern used: a single dispatch table (`provider name -> call
-  function`), each backend function normalized to return the exact same
-  shape (`TestCaseSuite`, one schema, shared by all three).
-- Everything downstream (CSV building, `inject_tests()`, the CLI flag,
-  the web UI) only ever sees that one shape — it has no idea which
-  provider actually produced it.
-- Consequence: adding a fourth provider later is a one-function change
-  in one file. Nothing else in the system moves.
+**On the slide**
+- Three downloads: results CSV, AI-test CSV, repaired `.py`
+- Desktop app problem: macOS's embedded browser doesn't honor `download`. It navigates the only window to the raw text, with no way back
+- Fix: a single `save_text()` that opens the native Save As dialog and picks the file-type filter from the extension
+- A normal browser tab keeps the plain download link
+
+**Visual:** Diagram: three buttons into one `save_text()` into the OS Save dialog.
+
+**Speaker notes:** The bridge started life CSV-only. Adding a third download was the point to generalize it rather than copy it. The native dialog itself can't be automated in a test, so I tested the logic around it with a mocked dialog: right filter per extension, file written, cancel returns false.
 
 ---
 
-# Slide 8 — Concurrency & security design
+## Slide 7: Suspicious lines, shown
 
-- The web/desktop UI needs to stream live progress while a run is in
-  flight — a plain request/response can't do that, so the actual repair
-  runs on a background thread while the HTTP request stays free to
-  stream Server-Sent Events back to the browser.
-- I initially assumed running the search on a background thread broke
-  the engine's per-test timeout (signal handlers only reliably fire on
-  the main thread in CPython) — documented it as a known gap, then
-  actually traced the mechanism instead of trusting that assumption:
-  the timeout doesn't rely on a signal interrupting the thread
-  directly. It flips a shared flag that the execution tracer polls
-  *on whichever thread is running the candidate*, so ordinary hung code
-  is still caught correctly here. Corrected the docs once I found that.
-  Later that same mechanism turned out to be the reason the Windows
-  build crashed on launch (`SIGALRM` doesn't exist there) — and because
-  the signal only ever set a flag, swapping it for a `threading.Timer`
-  fixed Windows without touching the interruption logic. The one real gap — a C-level block with no Python trace
-  events — is what the new Abort button covers.
-- API keys: entered per-request in the UI, used to construct that one
-  API call, then discarded — never written to disk, never logged, never
-  stored server-side. Verified by blanking the `.env` key and confirming
-  generation still worked from the in-page field alone.
+**On the slide**
+- The fault-localization heuristic (Ochiai) already scored every line, then threw the scores away and kept only the order
+- Now they're kept and drawn: each executed line shaded by suspiciousness (0 to 1)
+- `#1` to `#3` badges show the order the engine will try lines
+- Appears as soon as localization finishes, before any fix is tried
+- Dimmed lines were never executed by any test
+
+**Visual:** The heatmap on `middle1`: lines 5 and 6 in strong red with badges, the rest pale or white, `middle2` dimmed.
+
+**Speaker notes:** Two honest details worth saying aloud. First, lines can tie on score. On this benchmark the buggy `elif` and its `return` both score 1.0, so shading follows the score and the badge shows search order, which is not a statement of certainty. Second, the line numbers refer to the engine's normalized copy of your program, comments stripped, so they can differ from your editor. The panel says "normalized source" for that reason.
 
 ---
 
-# Slide 9 — Packaging: reusing the same architecture, not rebuilding it
+## Slide 8: Mining more patterns, from the UI
 
-- Considered a Rust rewrite and an async (FastAPI) rewrite for the
-  desktop-distribution problem. Rejected both — neither one touches the
-  actual bottleneck, which was *distribution friction*, not runtime
-  performance.
-- Desktop app = the same Flask app, unmodified, running in a
-  `pywebview` native window, packaged with PyInstaller. Zero duplicated
-  logic between "web mode" and "desktop mode."
-- One real bug this surfaced: a frozen bundle can be read-only and gets
-  re-extracted per launch, so the app had to explicitly separate
-  *read-only bundled resources* (code, `patterns.db`) from *writable
-  per-user state* — a distinction the source-mode app never had to make
-  before packaging forced it to be explicit.
+**On the slide**
+- The engine learns from a database of single-line bug fixes. Now you can extend it: **Mine more…**
+- Enter `owner/name` or a GitHub URL; it clones, keeps the usable fixes, adds the new ones
+- Mined patterns go to a **separate** `user_patterns.db`; the built-in database is never modified
+- Duplicates are skipped by commit hash
+- Abort discards everything and removes the temporary clone
+- Needs Git; large repositories take minutes; many repos yield few or none
+
+**Visual:** The dialog with the repo field and the list of repos already mined.
+
+**Speaker notes:** The built-in database is bundled inside the app, so writing into it was never an option. Keeping yours separate also means an app update can ship a new built-in database without losing what you mined. The dedupe matters because the engine counts repeated patterns as extra evidence, so mining the same repo twice would quietly inflate confidence. The honest proof: with an empty built-in database, a toy bug was unrepairable; after mining one synthetic repo through the endpoint, the same bug was repaired. Without the mined database it failed every time. A real small repo (`kennethreitz/records`) gave 4 patterns from 378 commits in about 3 seconds, so set expectations: yield varies a lot.
 
 ---
 
-# Slide 10 — Wrap-up: the architecture decisions that mattered
+## Slide 9: What testing found: a flaky repair
 
-1. AI lives at the edge of the system (test generation only), never in
-   the decision loop that judges correctness.
-2. One method (`inject_tests`) instead of a plugin framework — sized to
-   the actual, current problem.
-3. One provider interface, three interchangeable backends behind it.
-4. Concurrency tradeoffs stated explicitly, not buried.
-5. Packaging reused the existing architecture instead of forking it for
-   a different runtime.
-- Say: *"None of this was AI writing code unsupervised — every one of
-  these was a scoping decision I made and then verified against the
-  running system."*
+**On the slide**
+- Symptom: the same repair of a toy `add` function succeeded in only 8 of 20 runs, with the same input
+- Cause: our Windows fix created a `threading.Timer` inside the traced region, so standard-library lines were recorded as coverage
+- Candidates are matched by function *name*, so a target named `add` collided with `WeakSet.add` and got bogus candidates
+- Fix: arm the timer before tracing starts
+- After: 20 of 20, and the candidates are exactly the program's own lines
+
+**Visual:** Candidate list before: `[add:88, add:86, add:85, add:2, add:1]`; after: `[add:2, add:1]`.
+
+**Speaker notes:** This one is ours: the Windows fix replaced a C-level alarm, which produces no Python frames, with a Python thread, which does. It never showed on the shipped benchmarks because names like `middle1` don't collide with anything. It surfaced only because I ran the same repair repeatedly and saw it vary with the hash seed. Lesson for testers: if a result changes between identical runs, that is the bug report. I also confirmed the committed baseline had the same flakiness, so it wasn't caused by this release's new code. One related issue I did not fix: ties in suspiciousness are broken by set order, so which of two equal lines gets `#1` can differ between runs.
+
+---
+
+## Slide 10: Roadmap
+
+**On the slide**
+1. **Sep 30 (Done):** Poder visualizar los casos de pruebas generados por los LLMs (poder abrir los archivos y descargarlos)
+2. **Sep 30 (Done):** Tener la posibilidad de ver separadamente o descargar el programa separado
+3. **Oct 7 (planned): Done:** Tener la posibilidad de minar más patrones mediante la interfaz
+4. **Oct 14 (planned): Done:** Qué es lo que dice la heurística en la localización de fallos independientemente de la consola. Delivered with item 5: the panel shows each line's Ochiai score and search order
+5. **Oct 21 (planned): Done:** Implementar visualización de línea sospechosa
+
+**Visual:** A five-row timeline with check marks.
+
+**Speaker notes:** Items 3 to 5 landed after their planned dates; I'd say so rather than imply otherwise. Item 4 is the one I'd flag: the Suspicious lines panel shows what the heuristic says, outside the console, but if you meant a separate ranked view or an export of the scores, that part isn't built yet. Not verified: mining on real Windows and on a large real repository.

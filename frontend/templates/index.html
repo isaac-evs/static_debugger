@@ -137,6 +137,7 @@
     }
     label:first-of-type { margin-top: 0; }
 
+    textarea { font: inherit; width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); resize: vertical; }
     input, select {
       width: 100%; padding: 0.55rem 0.7rem; font-size: 0.9rem;
       border: 1px solid var(--border); border-radius: var(--radius-sm);
@@ -206,23 +207,57 @@
     }
     .live-dot.active { background: var(--success); animation: pulse 1.4s ease-in-out infinite; }
 
+    /* Light console. Every text color below is >= 4.5:1 on its background (WCAG AA);
+       the border is what separates it from the equally white panel around it. */
     .terminal {
-      background: #0d0d12; color: #d4d4d8; font-family: var(--mono);
+      background: #ffffff; color: #111827; font-family: var(--mono);
       font-size: 0.82rem; line-height: 1.55; border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
       padding: 1rem 1.1rem; height: 520px; overflow-y: auto;
       white-space: pre-wrap; word-break: break-word;
     }
-    .terminal .placeholder { color: #55555e; }
+    .terminal .placeholder { color: #6b7280; }
     .terminal .line { animation: fade-in 0.15s ease both; }
-    .terminal .err { color: #f87171; }
-    .terminal .result-success { color: #4ade80; font-weight: 700; }
-    .terminal .result-failed { color: #f87171; font-weight: 700; }
-    .terminal .result-valid { color: #60a5fa; font-weight: 700; }
-    .terminal .result-aborted { color: #fbbf24; font-weight: 700; }
+    .terminal .err { color: #b91c1c; }
+    .terminal .result-success, .terminal .result-mined { color: #15803d; font-weight: 700; }
+    .terminal .result-failed { color: #b91c1c; font-weight: 700; }
+    .terminal .result-valid { color: #1d4ed8; font-weight: 700; }
+    .terminal .result-aborted { color: #b45309; font-weight: 700; }
     .terminal .code-block {
-      color: #d4d4d8; background: #17171d; display: block; padding: 0.8rem;
-      margin-top: 0.5rem; border-radius: 6px; border: 1px solid #26262e;
+      color: #111827; background: #f3f4f6; display: block; padding: 0.8rem;
+      margin-top: 0.5rem; border-radius: 6px; border: 1px solid #e5e7eb;
     }
+
+    /* Suspicious-line view */
+    .susp-panel { max-width: 1160px; margin: 1.25rem auto 0; display: none; }
+    .susp-panel.visible { display: block; animation: fade-up 0.4s ease both; }
+    .susp-legend { display: flex; align-items: center; gap: 0.45rem; font-size: 0.72rem; color: var(--text-dim); }
+    .susp-legend .ramp { width: 70px; height: 8px; border-radius: 4px;
+      background: linear-gradient(90deg, rgba(239, 68, 68, 0.06), rgba(239, 68, 68, 0.55)); border: 1px solid var(--border); }
+    .susp-view {
+      position: relative; max-height: 360px; overflow: auto;
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      font-family: var(--mono); font-size: 0.82rem; line-height: 1.6; background: #fff;
+    }
+    .susp-row {
+      display: grid; grid-template-columns: 3rem 3rem 2.4rem 1fr; align-items: baseline;
+      border-left: 3px solid transparent; color: #111827; min-width: max-content;
+    }
+    .susp-row.never-run { color: #6b7280; }
+    .susp-row.top { border-left-color: #dc2626; }
+    .susp-n { text-align: right; padding-right: 0.7rem; user-select: none; }
+    .susp-score { font-size: 0.72rem; user-select: none; }
+    .susp-badge {
+      justify-self: start; font-size: 0.66rem; font-weight: 700; line-height: 1;
+      padding: 0.18rem 0.35rem; border-radius: 999px; background: #111827; color: #fff; user-select: none;
+    }
+    .susp-code { white-space: pre; padding-right: 1rem; }
+
+    /* Pattern database row */
+    .pattern-list { margin: 0.4rem 0 0; padding: 0; list-style: none; max-height: 110px; overflow: auto;
+      font-size: 0.78rem; color: var(--text-dim); }
+    .pattern-list li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.15rem 0; }
+    .form-error { color: #b91c1c; font-size: 0.8rem; margin: 0.6rem 0 0; }
 
     /* Modal */
     .modal-backdrop {
@@ -266,12 +301,58 @@
     @media (max-width: 860px) {
       .layout { flex-direction: column; }
     }
+
+    /* Test-suite analysis */
+    .mut-panel { max-width: 1160px; margin: 1.25rem auto 0; display: none; }
+    .mut-panel.visible { display: block; animation: fade-up 0.4s ease both; }
+    .mut-note { color: var(--text-dim); font-size: 0.82rem; margin: 0.7rem 0 0; line-height: 1.5; }
+    .mut-table-wrap { margin-top: 0.9rem; max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .mut-table-wrap td { white-space: normal; overflow-wrap: anywhere; }
+    .mut-badge { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; }
+    .mut-badge.keep { background: #dcfce7; color: #166534; }
+    .mut-badge.drop { background: #fee2e2; color: #991b1b; }
+    .mut-bar { display: inline-block; height: 7px; border-radius: 4px; background: var(--accent); vertical-align: middle; }
+    .mut-details { margin-top: 0.8rem; font-size: 0.82rem; }
+    .mut-details summary { cursor: pointer; color: var(--text-dim); }
+    .mut-details ul { margin: 0.4rem 0 0; padding-left: 1.2rem; font-family: var(--mono); font-size: 0.78rem; max-height: 180px; overflow: auto; }
+    .mut-actions { display: flex; gap: 0.6rem; margin-top: 0.9rem; flex-wrap: wrap; }
+    .check-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; font-size: 0.85rem; }
+    .check-row input { width: auto; margin: 0; }
+    .check-row label { margin: 0; font-weight: 400; }
+    .collab-row { display: flex; gap: 0.4rem; align-items: center; margin-top: 0.4rem; }
+    .collab-row input[type="text"], .collab-row input[type="password"] { flex: 1; min-width: 0; }
+    .collab-name { display: flex; align-items: center; gap: 0.3rem; width: 92px; margin: 0; font-weight: 600; }
+    .collab-name input { width: auto; margin: 0; }
+
+    [hidden] { display: none !important; }
+
+    /* API key manager */
+    .keys-modal { width: 560px; }
+    .key-row { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.7rem 0.8rem; margin-top: 0.6rem; }
+    .key-head { display: flex; align-items: center; gap: 0.5rem; }
+    .key-name { font-weight: 600; font-size: 0.9rem; }
+    .key-pill { font-size: 0.7rem; font-weight: 700; padding: 0.1rem 0.5rem; border-radius: 999px; }
+    .key-pill.saved { background: #dcfce7; color: #166534; }
+    .key-pill.env { background: #dbeafe; color: #1e40af; }
+    .key-pill.none { background: #f1f1f3; color: #52525b; }
+    .key-value { font-family: var(--mono); font-size: 0.8rem; margin: 0.5rem 0 0; word-break: break-all; min-height: 1.1rem; }
+    .key-actions { display: flex; gap: 0.4rem; margin-top: 0.5rem; flex-wrap: wrap; }
+    .key-actions button { padding: 0.25rem 0.65rem; font-size: 0.78rem; }
+    .key-edit { display: flex; gap: 0.4rem; margin-top: 0.5rem; }
+    .key-edit input { flex: 1; min-width: 0; }
+    .key-edit button { width: auto; padding: 0.4rem 0.9rem; }
+    #keys-path { overflow-wrap: anywhere; }
+    .key-msg { font-size: 0.78rem; margin: 0.4rem 0 0; }
+    .key-msg.ok { color: #166534; } .key-msg.bad { color: #b91c1c; }
+    .key-line { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; font-size: 0.82rem; color: var(--text-dim); }
+    .key-missing { color: #b91c1c; }
   </style>
 </head>
 <body>
   <div class="topbar">
     <span class="logo-dot"></span>
     <h1>AbinDebugger</h1>
+    <button type="button" class="btn-ghost" id="open-keys" style="margin-left:auto;">API keys</button>
   </div>
 
   <div class="layout">
@@ -293,6 +374,7 @@
 
         <label for="func">Function</label>
         <select id="func" name="func" required></select>
+        <p class="hint" id="detect-hint" hidden></p>
 
         <div class="row">
           <div>
@@ -315,9 +397,24 @@
           <span class="ai-summary" id="ai-summary">off</span>
           <button type="button" class="btn-ghost" id="open-modal">Configure&hellip;</button>
         </div>
+        <label>Test-suite analysis</label>
+        <div class="check-row"><input type="checkbox" id="mutation" name="mutation" checked><label for="mutation">Mutation-test the suite after the run</label></div>
+        <div class="check-row"><input type="checkbox" id="score_only" name="score_only"><label for="score_only">Score only (skip the repair)</label></div>
+        <div class="row" style="margin-top:0.5rem;">
+          <div><label for="mutation_target">Target %</label><input id="mutation_target" name="mutation_target" type="number" value="98" min="1" max="100"></div>
+          <div><label for="mutation_max_tests">Max tests</label><input id="mutation_max_tests" name="mutation_max_tests" type="number" min="1" placeholder="any"></div>
+          <div><label for="mutation_rounds">AI rounds</label><input id="mutation_rounds" name="mutation_rounds" type="number" value="3" min="1"></div>
+        </div>
+        <p class="hint">Keeps the smallest set of tests that still catches the target share of mutants, and lists the rest as removable. More than one AI round needs AI test generation above.</p>
+        <p class="hint" id="estimate-hint" hidden></p>
+        <label>Pattern database</label>
+        <div class="ai-config-row">
+          <span class="ai-summary" id="pattern-summary">&hellip;</span>
+          <button type="button" class="btn-ghost" id="open-mine">Mine more&hellip;</button>
+        </div>
         <input type="hidden" id="ai_provider" name="ai_provider" value="anthropic">
         <input type="hidden" id="ai_model" name="ai_model" value="{{ default_models.get('anthropic', '') }}">
-        <input type="hidden" id="api_key" name="api_key" value="">
+        <input type="hidden" id="ai_collab" name="ai_collab" value="[]">
 
         <div class="run-row">
           <button id="run-btn" class="btn-primary" type="submit">Run debugger</button>
@@ -335,6 +432,15 @@
       </div>
       <div id="terminal" class="terminal"><span class="placeholder">Run the debugger to see live output here.</span></div>
     </div>
+  </div>
+
+  <div class="panel susp-panel" id="susp-panel">
+    <div class="ai-head">
+      <h2>Suspicious lines</h2>
+      <span class="ai-meta" id="susp-meta"></span>
+      <span class="susp-legend" style="margin-left:auto;">low <span class="ramp"></span> high</span>
+    </div>
+    <div class="susp-view" id="susp-view"></div>
   </div>
 
   <div class="panel ai-panel" id="ai-panel">
@@ -383,6 +489,45 @@
     <a id="download-link" class="btn-ghost download-link" href="#" download>Download results (CSV)</a>
   </div>
 
+  <div class="panel mut-panel" id="mine-panel">
+    <div class="ai-head">
+      <h2>Mining results</h2>
+      <span class="ai-meta" id="mine-meta"></span>
+    </div>
+    <div class="mut-table-wrap">
+      <table class="ai-table">
+        <thead><tr><th>Repository</th><th>New patterns</th><th>Status</th></tr></thead>
+        <tbody id="mine-table-body"></tbody>
+      </table>
+    </div>
+    <p class="mut-note" id="mine-note"></p>
+  </div>
+
+  <div class="panel mut-panel" id="mut-panel">
+    <div class="ai-head">
+      <h2>Test-suite analysis</h2>
+      <span class="ai-meta" id="mut-meta"></span>
+    </div>
+    <div class="stats-grid">
+      <div class="stat-card"><span class="stat-label">Mutation score</span><span class="stat-value" id="mut-score">&mdash;</span></div>
+      <div class="stat-card"><span class="stat-label">Minimal suite</span><span class="stat-value" id="mut-min">&mdash;</span></div>
+      <div class="stat-card"><span class="stat-label">Iterative?</span><span class="stat-value" id="mut-iter">&mdash;</span></div>
+    </div>
+    <p class="mut-note" id="mut-note"></p>
+    <div class="mut-table-wrap">
+      <table class="ai-table">
+        <thead><tr><th>Test</th><th>Kills</th><th>Unique</th><th>Adds (in order)</th><th>Cumulative score</th><th></th></tr></thead>
+        <tbody id="mut-table-body"></tbody>
+      </table>
+    </div>
+    <details class="mut-details"><summary id="mut-rounds-summary">Rounds</summary><ul id="mut-rounds"></ul></details>
+    <details class="mut-details"><summary id="mut-surv-summary">Surviving mutants</summary><ul id="mut-survivors"></ul></details>
+    <div class="mut-actions">
+      <a id="mut-download-pruned" class="btn-ghost" href="#" download>Download minimal suite (CSV)</a>
+      <a id="mut-download-full" class="btn-ghost" href="#" download>Download full suite (CSV)</a>
+    </div>
+  </div>
+
   <div class="panel program-panel" id="program-panel">
     <div class="ai-head">
       <h2>Repaired program</h2>
@@ -392,9 +537,51 @@
     <pre class="program-view" id="program-view"></pre>
   </div>
 
+  <div class="modal-backdrop" id="keys-backdrop">
+    <div class="modal keys-modal">
+      <h3>API keys</h3>
+      <p class="modal-hint">Used for AI test generation. Saved once, on this computer only.</p>
+      <div id="keys-list"></div>
+      <p class="hint" id="keys-path"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="keys-close" style="margin-top:0;">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="mine-backdrop">
+    <div class="modal">
+      <h3>Mine more patterns</h3>
+
+      <label for="mine-repo">GitHub repositories</label>
+      <textarea id="mine-repo" rows="2" placeholder="owner/name, e.g. psf/requests -- several allowed, separated by commas or new lines" autocomplete="off" spellcheck="false"></textarea>
+      <p class="hint">Downloads each repository temporarily and keeps its single-line bug fixes. Large repositories take several minutes.</p>
+
+      <label>Or take the most popular Python projects</label>
+      <div class="row">
+        <div><label for="pop-count">How many</label><input id="pop-count" type="number" value="10" min="1" max="50"></div>
+        <div><label for="pop-mb">Skip over (MB)</label><input id="pop-mb" type="number" value="300" min="1"></div>
+      </div>
+      <p class="hint">Picks the most-starred repositories, skipping ones you've already mined, curated lists and oversized projects.</p>
+      <button type="button" class="btn-ghost" id="pop-preview" style="margin-top:0.5rem;">Preview list</button>
+      <ul class="pattern-list" id="pop-list"></ul>
+      <p class="form-error" id="mine-error" hidden></p>
+      <ul class="pattern-list" id="pattern-list"></ul>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="mine-cancel">Cancel</button>
+        <button type="button" class="btn-ghost" id="mine-popular">Mine popular</button>
+        <button type="button" class="btn-primary" id="mine-start" style="margin-top:0;">Start mining</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="modal-backdrop">
     <div class="modal">
       <h3>AI test generation</h3>
+
+      <div class="check-row"><input type="checkbox" id="ai-auto"><label for="ai-auto">Choose how many cases automatically (from the code's complexity)</label></div>
+      <p class="hint" id="ai-auto-hint">Counts decision points, boundaries, compound conditions and loops, and subtracts the tests you already have.</p>
 
       <label>Provider</label>
       <div class="provider-grid" id="provider-grid">
@@ -406,8 +593,19 @@
       <label for="modal-model">Model</label>
       <input id="modal-model" type="text">
 
-      <label for="modal-api-key">API key</label>
-      <input id="modal-api-key" type="password" autocomplete="off" placeholder="Leave blank to use the key from .env">
+      <label>API keys</label>
+      <div class="key-line"><span id="key-status-line">&hellip;</span><button type="button" class="btn-ghost" id="open-keys-from-ai">Manage keys&hellip;</button></div>
+
+      <div class="check-row"><input type="checkbox" id="collab-on"><label for="collab-on">Use several models together (they take turns, each avoiding the others' cases)</label></div>
+      <div id="collab-rows" hidden>
+        {% for p in providers %}
+        <div class="collab-row" data-provider="{{ p }}">
+          <label class="collab-name"><input type="checkbox" class="collab-use"> {{ {'anthropic': 'Claude', 'openai': 'ChatGPT', 'gemini': 'Gemini'}.get(p, p) }}</label>
+          <input type="text" class="collab-model" placeholder="{{ default_models.get(p, '') }}">
+        </div>
+        {% endfor %}
+        <p class="hint">Pick two or more. The cases you ask for are split between them.</p>
+      </div>
 
       <div class="modal-actions">
         <button type="button" class="btn-ghost" id="modal-cancel">Cancel</button>
@@ -425,6 +623,7 @@
     const form = document.getElementById('run-form');
     const runBtn = document.getElementById('run-btn');
     const abortBtn = document.getElementById('abort-btn');
+    const openMineBtn = document.getElementById('open-mine');
     const spinner = document.getElementById('spinner');
     const terminal = document.getElementById('terminal');
     const liveDot = document.getElementById('live-dot');
@@ -461,7 +660,11 @@
     bindDownload(aiDownloadLink);
     bindDownload(programDownloadLink);
 
-    async function refreshFunctions() {
+    const testsSelect = document.getElementById('tests');
+    const detectHint = document.getElementById('detect-hint');
+    let detected = [];
+
+    async function refreshFunctions(preferred) {
       funcSelect.innerHTML = '';
       if (!modelSelect.value) return;
       const res = await fetch('/functions?model=' + encodeURIComponent(modelSelect.value));
@@ -472,18 +675,45 @@
         opt.textContent = fn;
         funcSelect.appendChild(opt);
       });
+      if (preferred && [...funcSelect.options].some(o => o.value === preferred)) funcSelect.value = preferred;
+      refreshEstimate();
     }
-    modelSelect.addEventListener('change', refreshFunctions);
-    if (modelSelect.value) refreshFunctions();
+
+    // Automatic test-case detection: pick the suite that belongs to the model
+    // (by file name and by matching columns) and the function it exercises.
+    function applyDetection(entry) {
+      if (!entry) return refreshFunctions();
+      return refreshFunctions(entry.functions[0]).then(() => {
+        const how = entry.functions.length
+          ? `columns match ${entry.functions.join(', ')}()` : 'matched by file name; pick the function yourself';
+        detectHint.textContent = `Detected ${entry.path.split('/').pop()} (${how}).`;
+        detectHint.hidden = false;
+      });
+    }
+    async function detectForModel() {
+      detectHint.hidden = true;
+      if (!modelSelect.value) return;
+      try {
+        const data = await (await fetch('/detect?model=' + encodeURIComponent(modelSelect.value))).json();
+        detected = data.tests || [];
+      } catch (err) { detected = []; }
+      if (detected.length) testsSelect.value = detected[0].path;
+      await applyDetection(detected[0]);
+    }
+    modelSelect.addEventListener('change', detectForModel);
+    testsSelect.addEventListener('change', () => {
+      const entry = detected.find(d => d.path === testsSelect.value);
+      detectHint.hidden = true;
+      applyDetection(entry);
+    });
+    if (modelSelect.value) detectForModel();
 
     // --- AI provider modal ---
     const backdrop = document.getElementById('modal-backdrop');
     const providerGrid = document.getElementById('provider-grid');
     const modalModel = document.getElementById('modal-model');
-    const modalApiKey = document.getElementById('modal-api-key');
     const hiddenProvider = document.getElementById('ai_provider');
     const hiddenModel = document.getElementById('ai_model');
-    const hiddenApiKey = document.getElementById('api_key');
     const aiSummary = document.getElementById('ai-summary');
     const generateAiTests = document.getElementById('generate_ai_tests');
 
@@ -504,20 +734,181 @@
     });
     modalModel.addEventListener('input', () => { modalModel.dataset.userEdited = '1'; });
 
-    function updateSummary() {
-      const n = generateAiTests.value || '0';
-      if (n === '0') {
-        aiSummary.textContent = 'off';
-      } else {
-        aiSummary.innerHTML = `${n} case(s) via <b>${PROVIDER_LABELS[hiddenProvider.value] || hiddenProvider.value}</b> / ${hiddenModel.value}`;
-      }
+    const hiddenCollab = document.getElementById('ai_collab');
+    const collabOn = document.getElementById('collab-on');
+    const collabRows = document.getElementById('collab-rows');
+    const collabEntries = () => [...collabRows.querySelectorAll('.collab-row')].filter(r => r.querySelector('.collab-use').checked)
+      .map(r => ({provider: r.dataset.provider, model: r.querySelector('.collab-model').value.trim()}));
+    collabOn.addEventListener('change', () => { collabRows.hidden = !collabOn.checked; });
+
+    // --- API key manager ---
+    const KEY_HEADERS = {'X-AbinDebugger': '1'}; // a header a forged cross-site form cannot send
+    let keyState = [];
+    const keysBackdrop = document.getElementById('keys-backdrop');
+    const keysList = document.getElementById('keys-list');
+
+    function selectedProviders() {
+      const team = JSON.parse(hiddenCollab.value || '[]');
+      return team.length >= 2 ? team.map(t => t.provider) : [hiddenProvider.value];
     }
+    function missingKeys() {
+      return selectedProviders().filter(p => !(keyState.find(k => k.provider === p) || {}).source);
+    }
+
+    function updateSummary() {
+      const auto = document.getElementById('ai-auto').checked;
+      const n = auto ? 'auto' : (generateAiTests.value || '0');
+      generateAiTests.disabled = auto;
+      const team = JSON.parse(hiddenCollab.value || '[]');
+      aiSummary.replaceChildren();
+      const add = (text, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = text; aiSummary.append(e); };
+      if (n === '0') {
+        add('off');
+      } else if (team.length >= 2) {
+        add(auto ? 'Auto-sized, by ' : `${n} case(s) by `); add(team.map(t => PROVIDER_LABELS[t.provider] || t.provider).join(' + '), true); add(', taking turns');
+      } else {
+        add(auto ? 'Auto-sized, via ' : `${n} case(s) via `); add(PROVIDER_LABELS[hiddenProvider.value] || hiddenProvider.value, true); add(` / ${hiddenModel.value}`);
+      }
+      const missing = n === '0' ? [] : missingKeys();
+      if (missing.length) {
+        const w = document.createElement('span'); w.className = 'key-missing';
+        w.textContent = ` · no key for ${missing.map(p => PROVIDER_LABELS[p] || p).join(', ')}`;
+        aiSummary.append(w);
+      }
+      const line = document.getElementById('key-status-line');
+      if (line) line.textContent = keyState.map(k => `${k.label}: ${k.source === 'saved' ? 'saved' : k.source === 'env' ? 'from .env' : 'not set'}`).join(' · ') || '…';
+    }
+
+    async function loadKeys() {
+      try {
+        const data = await (await fetch('/keys')).json();
+        keyState = data.keys;
+        document.getElementById('keys-path').textContent = `Saved keys are stored in ${data.path} (readable by you only where the OS allows; plain text, like a .env file).`;
+      } catch (err) { keyState = []; }
+      renderKeys();
+      updateSummary();
+    }
+
+    function keyMsg(row, text, ok) {
+      const m = row.querySelector('.key-msg');
+      m.textContent = text; m.className = 'key-msg ' + (ok ? 'ok' : 'bad'); m.hidden = !text;
+    }
+    async function keyCall(method, url, fields) {
+      const body = new FormData();
+      Object.entries(fields || {}).forEach(([k, v]) => body.append(k, v));
+      const res = await fetch(url, { method, body: method === 'GET' ? undefined : body, headers: KEY_HEADERS });
+      return { ok: res.ok, data: await res.json() };
+    }
+
+    function renderKeys() {
+      keysList.replaceChildren(...keyState.map(k => {
+        const row = document.createElement('div'); row.className = 'key-row';
+        const head = document.createElement('div'); head.className = 'key-head';
+        const name = document.createElement('span'); name.className = 'key-name'; name.textContent = k.label;
+        const pill = document.createElement('span');
+        pill.className = 'key-pill ' + (k.source === 'saved' ? 'saved' : k.source === 'env' ? 'env' : 'none');
+        pill.textContent = k.source === 'saved' ? 'Saved' : k.source === 'env' ? `From ${k.env_var}` : 'Not set';
+        head.append(name, pill);
+        const value = document.createElement('p'); value.className = 'key-value';
+        value.textContent = k.masked || 'No key yet';
+        const actions = document.createElement('div'); actions.className = 'key-actions';
+        const btn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.textContent = label; b.addEventListener('click', () => fn(b)); actions.append(b); return b; };
+        const edit = document.createElement('div'); edit.className = 'key-edit'; edit.hidden = true;
+        const input = document.createElement('input'); input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false;
+        input.placeholder = `Paste your ${k.label} API key`;
+        const save = document.createElement('button'); save.type = 'button'; save.className = 'btn-primary'; save.style.marginTop = '0'; save.textContent = 'Save';
+        const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn-ghost'; cancel.textContent = 'Cancel';
+        edit.append(input, save, cancel);
+        const msg = document.createElement('p'); msg.className = 'key-msg'; msg.hidden = true;
+        row.append(head, value, actions, edit, msg);
+
+        let shown = false, hideTimer = null;
+        const hide = () => { shown = false; clearTimeout(hideTimer); value.textContent = k.masked || 'No key yet'; if (showBtn) showBtn.textContent = 'Show'; };
+        let showBtn = null;
+        if (k.source) {
+          showBtn = btn('Show', async () => {
+            if (shown) return hide();
+            const r = await keyCall('GET', `/keys/${k.provider}/reveal`);
+            if (!r.ok) return keyMsg(row, r.data.error, false);
+            shown = true; value.textContent = r.data.key; showBtn.textContent = 'Hide';
+            hideTimer = setTimeout(hide, 15000); // never leave a key on screen
+          });
+          btn('Test', async (b) => {
+            b.disabled = true; keyMsg(row, 'Checking…', true);
+            const r = await keyCall('POST', `/keys/${k.provider}/test`);
+            keyMsg(row, r.data.message || r.data.error, !!r.data.ok); b.disabled = false;
+          });
+        }
+        btn(k.source ? 'Replace' : 'Add key', () => { edit.hidden = false; input.focus(); });
+        if (k.source === 'saved') {
+          let armed = false;
+          btn('Remove', async (b) => {
+            if (!armed) { // two clicks instead of confirm(): native dialogs are unreliable in the desktop webview
+              armed = true; b.textContent = 'Click again to remove';
+              setTimeout(() => { armed = false; b.textContent = 'Remove'; }, 4000);
+              return;
+            }
+            const r = await keyCall('DELETE', `/keys/${k.provider}`);
+            if (!r.ok) return keyMsg(row, r.data.error, false);
+            await loadKeys();
+          });
+        }
+        cancel.addEventListener('click', () => { edit.hidden = true; input.value = ''; keyMsg(row, '', true); });
+        let warnedFor = null; // a failed check asks for a second Save instead of a confirm() dialog
+        const doSave = async () => {
+          save.disabled = true;
+          if (warnedFor !== input.value) {
+            keyMsg(row, 'Checking…', true);
+            const test = await keyCall('POST', `/keys/${k.provider}/test`, { key: input.value });
+            if (!test.data.ok) {
+              warnedFor = input.value; save.disabled = false;
+              return keyMsg(row, `${test.data.message} Click Save again to keep it anyway.`, false);
+            }
+          }
+          const r = await keyCall('PUT', `/keys/${k.provider}`, { key: input.value });
+          save.disabled = false;
+          if (!r.ok) return keyMsg(row, r.data.error, false);
+          input.value = '';
+          await loadKeys();
+        };
+        save.addEventListener('click', doSave);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); });
+        return row;
+      }));
+    }
+
+    function openKeys() { keysBackdrop.classList.add('open'); loadKeys(); }
+    document.getElementById('open-keys').addEventListener('click', openKeys);
+    document.getElementById('open-keys-from-ai').addEventListener('click', openKeys);
+    document.getElementById('keys-close').addEventListener('click', () => { keysBackdrop.classList.remove('open'); loadKeys(); });
+    keysBackdrop.addEventListener('click', (e) => { if (e.target === keysBackdrop) { keysBackdrop.classList.remove('open'); loadKeys(); } });
+
+    // --- How many tests does this function need? (estimated from its code) ---
+    const estimateHint = document.getElementById('estimate-hint');
+    let estimateSeq = 0;
+    async function refreshEstimate() {
+      const seq = ++estimateSeq;
+      if (!modelSelect.value || !funcSelect.value) { estimateHint.hidden = true; return; }
+      const qs = new URLSearchParams({model: modelSelect.value, func: funcSelect.value, tests: testsSelect.value});
+      try {
+        const e = await (await fetch('/estimate?' + qs)).json();
+        if (seq !== estimateSeq) return; // a newer selection superseded this answer
+        if (e.error) { estimateHint.hidden = true; return; }
+        estimateHint.textContent = `Suggested for ${e.function}(): about ${e.recommended} tests (at least ${e.minimum}, thorough ${e.thorough}). `
+          + (e.generate > 0 ? `With the ${e.existing} you have, ${e.generate} more would be generated in Auto mode.` : `Your ${e.existing} existing tests already cover that.`);
+        estimateHint.title = e.reasons.join('; ');
+        estimateHint.hidden = false;
+      } catch (err) { estimateHint.hidden = true; }
+    }
+    document.getElementById('ai-auto').addEventListener('change', updateSummary);
+    funcSelect.addEventListener('change', refreshEstimate);
+    testsSelect.addEventListener('change', refreshEstimate);
+
     generateAiTests.addEventListener('input', updateSummary);
 
     document.getElementById('open-modal').addEventListener('click', () => {
       selectProviderCard(modalSelectedProvider);
       modalModel.value = hiddenModel.value || DEFAULT_MODELS[modalSelectedProvider] || '';
-      modalApiKey.value = hiddenApiKey.value;
       backdrop.classList.add('open');
     });
     document.getElementById('modal-cancel').addEventListener('click', () => backdrop.classList.remove('open'));
@@ -525,7 +916,9 @@
     document.getElementById('modal-save').addEventListener('click', () => {
       hiddenProvider.value = modalSelectedProvider;
       hiddenModel.value = modalModel.value;
-      hiddenApiKey.value = modalApiKey.value;
+      const team = collabOn.checked ? collabEntries() : [];
+      if (collabOn.checked && team.length === 1) { alert('Pick at least two models for collaboration, or untick the option.'); return; }
+      hiddenCollab.value = JSON.stringify(team);
       backdrop.classList.remove('open');
       updateSummary();
     });
@@ -583,6 +976,7 @@
       }
       if (result.stats) showResults(result.status, result.stats);
       if (result.program && result.code) showProgram(result.code, result.program);
+      if (result.mined) showMining(result.mined);
     }
 
     function showAiTests(data) {
@@ -627,7 +1021,122 @@
       panel.classList.add('visible');
     }
 
-    const STATUS_LABELS = {success: 'Repaired', failed: 'Not repaired', valid: 'No defect found', aborted: 'Aborted'};
+    const pct = (x) => (100 * x).toFixed(1) + '%';
+    const mutPruned = document.getElementById('mut-download-pruned');
+    const mutFull = document.getElementById('mut-download-full');
+    bindDownload(mutPruned);
+    bindDownload(mutFull);
+
+    function showMutation(d) {
+      // textContent only: test names come from CSV files / an LLM
+      document.getElementById('mut-score').textContent = pct(d.score);
+      document.getElementById('mut-min').textContent = `${d.minimal.count} of ${d.minimal.of}`;
+      document.getElementById('mut-iter').textContent = d.iterative ? `Yes (${d.rounds.length} rounds)` : 'No';
+      document.getElementById('mut-meta').textContent =
+        `${d.function}() · ${d.killed}/${d.mutants_analyzed} mutants killed · reference: ${d.reference === 'repaired' ? 'repaired program' : 'program as given'}`;
+      const notes = [];
+      notes.push(`${d.minimal.count} test(s) keep ${pct(d.minimal.retained)} of the kills (target ${pct(d.target)}`
+        + (d.minimal.reached ? ')' : ', not reached within the test limit)') + `; ${d.removed.length} could be removed.`);
+      notes.push(`Stopped because ${d.stop_reason_text}.`);
+      if (!d.complete) notes.push(`Partial: only ${d.mutants_analyzed} of ${d.mutants_total} mutants were run before the time budget ran out.`);
+      if (d.reference === 'original' && d.reference_failures) notes.push(`The program as given fails ${d.reference_failures} test(s), so kills are measured against its own behaviour; a repaired program gives a more meaningful score.`);
+      if (d.unstable_tests.length) notes.push(`Not repeatable (cannot kill anything): ${d.unstable_tests.join(', ')}.`);
+      document.getElementById('mut-note').textContent = notes.join(' ');
+      document.getElementById('mut-table-body').replaceChildren(...d.tests.map(t => {
+        const tr = document.createElement('tr');
+        const cells = [t.name, t.kills, t.unique_kills, '+' + t.marginal_kills];
+        cells.forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+        const cum = document.createElement('td');
+        const bar = document.createElement('span'); bar.className = 'mut-bar'; bar.style.width = Math.round(80 * t.cumulative_score) + 'px';
+        cum.append(bar, ' ' + pct(t.cumulative_score));
+        const tag = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = 'mut-badge ' + (t.keep ? 'keep' : 'drop');
+        badge.textContent = t.keep ? 'keep' : 'removable';
+        tag.appendChild(badge);
+        tr.append(cum, tag);
+        return tr;
+      }));
+      document.getElementById('mut-rounds-summary').textContent = `Rounds (${d.rounds.length})`;
+      document.getElementById('mut-rounds').replaceChildren(...d.rounds.map(r => {
+        const li = document.createElement('li');
+        li.textContent = `Round ${r.round}: ${r.tests} tests, score ${pct(r.score)}`
+          + (r.round > 1 ? `, ${r.added} added, ${r.rejected} rejected${r.kept ? '' : ' (not kept)'}` : '');
+        return li;
+      }));
+      document.getElementById('mut-surv-summary').textContent = `Surviving mutants (${d.survivors.length})`;
+      document.getElementById('mut-survivors').replaceChildren(...d.survivors.map(s => {
+        const li = document.createElement('li'); li.textContent = s.description; return li;
+      }));
+      [[mutPruned, d.downloads.pruned], [mutFull, d.downloads.full]].forEach(([link, dl]) => {
+        link.href = dl.url; link.dataset.downloadUrl = dl.url; link.dataset.filename = dl.filename;
+      });
+      const panel = document.getElementById('mut-panel');
+      panel.classList.remove('visible');
+      void panel.offsetWidth; // restart the fade-up animation on repeated runs
+      panel.classList.add('visible');
+    }
+
+    function showMining(m) {
+      // textContent only: repository names are user input
+      const rows = m.repos.map(r => [r.repo, r.inserted, 'mined']).concat(m.failed.map(f => [f.repo, '', 'failed: ' + f.error]));
+      document.getElementById('mine-table-body').replaceChildren(...rows.map(cells => {
+        const tr = document.createElement('tr');
+        cells.forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+        return tr;
+      }));
+      document.getElementById('mine-meta').textContent =
+        `${m.repos.length} mined · ${m.failed.length} failed · ${m.seconds}s`;
+      document.getElementById('mine-note').textContent =
+        `${m.inserted} new pattern(s) added`
+        + (m.duplicates ? `, ${m.duplicates} already known` : '')
+        + `; ${m.commits_scanned.toLocaleString()} commits scanned. They are used the next time you run the debugger.`;
+      const panel = document.getElementById('mine-panel');
+      panel.classList.remove('visible');
+      void panel.offsetWidth; // restart the fade-up animation on repeated runs
+      panel.classList.add('visible');
+    }
+
+    function heatColor(score, maxScore) {
+      // Relative to the hottest line in this run, so the worst line is always
+      // the strongest; the absolute Ochiai score stays visible in its column.
+      if (!score || !maxScore) return '';
+      return `rgba(239, 68, 68, ${(0.08 + 0.47 * (score / maxScore)).toFixed(3)})`;
+    }
+
+    function showSuspicious(data) {
+      // textContent only: this is source code, never markup
+      const scored = data.lines.filter(l => l.score !== null);
+      const maxScore = Math.max(0, ...scored.map(l => l.score));
+      const view = document.getElementById('susp-view');
+      let topRow = null;
+      view.replaceChildren(...data.lines.map(l => {
+        const row = document.createElement('div');
+        row.className = 'susp-row' + (l.score === null ? ' never-run' : '') + (l.rank === 1 ? ' top' : '');
+        row.style.background = heatColor(l.score, maxScore);
+        row.title = l.score === null
+          ? `Line ${l.n}: not executed by any test`
+          : `Line ${l.n}: suspiciousness ${l.score.toFixed(3)}` + (l.rank ? `, search order #${l.rank}` : '');
+        const n = document.createElement('span'); n.className = 'susp-n'; n.textContent = l.n;
+        const sc = document.createElement('span'); sc.className = 'susp-score';
+        sc.textContent = l.score === null ? '' : l.score.toFixed(2);
+        const badge = document.createElement('span');
+        if (l.rank && l.rank <= 3) { badge.className = 'susp-badge'; badge.textContent = '#' + l.rank; }
+        const code = document.createElement('span'); code.className = 'susp-code'; code.textContent = l.text;
+        row.append(n, sc, badge, code);
+        if (l.rank === 1) topRow = row;
+        return row;
+      }));
+      document.getElementById('susp-meta').textContent =
+        `${data.function}() · ${data.ranked} lines ranked · normalized source`;
+      const panel = document.getElementById('susp-panel');
+      panel.classList.remove('visible');
+      void panel.offsetWidth; // restart the fade-up animation on repeated runs
+      panel.classList.add('visible');
+      if (topRow) view.scrollTop = Math.max(0, topRow.offsetTop - view.clientHeight / 2 + topRow.offsetHeight / 2);
+    }
+
+    const STATUS_LABELS = {scored: 'Scored', success: 'Repaired', failed: 'Not repaired', valid: 'No defect found', aborted: 'Aborted', mined: 'Mined'};
 
     function showResults(status, stats) {
       document.getElementById('stat-status').textContent = STATUS_LABELS[status] || status;
@@ -652,9 +1161,10 @@
       panel.classList.add('visible');
     }
 
-    function setRunning(running) {
+    function setRunning(running, label) {
       runBtn.disabled = running;
-      runBtn.textContent = running ? 'Running…' : 'Run debugger';
+      openMineBtn.disabled = running;
+      runBtn.textContent = running ? (label || 'Running…') : 'Run debugger';
       liveDot.classList.toggle('active', running);
       spinner.hidden = !running;
       abortBtn.hidden = !running;
@@ -677,49 +1187,154 @@
       // happens there, not here, so the terminal output stays consistent.
     });
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const OUTPUT_PANELS = ['susp-panel', 'results-panel', 'ai-panel', 'program-panel', 'mut-panel', 'mine-panel'];
+    function resetOutputs() {
       terminal.innerHTML = '';
       pendingItems = [];
-      document.getElementById('results-panel').classList.remove('visible');
-      document.getElementById('ai-panel').classList.remove('visible');
-      document.getElementById('program-panel').classList.remove('visible');
+      OUTPUT_PANELS.forEach(id => document.getElementById(id).classList.remove('visible'));
+    }
+
+    // Shared by repair runs and mining jobs: both stream lines + a final RESULT.
+    function startStream(runId) {
+      currentRunId = runId;
+      const source = new EventSource('/stream/' + runId);
+      source.onmessage = (event) => {
+        const text = event.data;
+        if (text.startsWith('RESULT::')) {
+          appendResult(JSON.parse(text.slice(8)));
+        } else if (text.startsWith('SUSPICIOUS::')) {
+          showSuspicious(JSON.parse(text.slice(12)));
+        } else if (text.startsWith('MUTATION::')) {
+          showMutation(JSON.parse(text.slice(10)));
+        } else if (text.startsWith('AI_TESTS::')) {
+          showAiTests(JSON.parse(text.slice(10)));
+        } else if (text.startsWith('[error]')) {
+          appendLine(text, 'err');
+        } else {
+          appendLine(text);
+        }
+      };
+      source.addEventListener('done', () => {
+        source.close();
+        setRunning(false);
+        loadPatterns();
+      });
+      source.onerror = () => {
+        appendLine('[error] Connection to server lost.', 'err');
+        source.close();
+        setRunning(false);
+      };
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      resetOutputs();
       setRunning(true);
-
       try {
-        const res = await fetch('/run', { method: 'POST', body: new FormData(form) });
+        const body = new FormData(form);
+        if (document.getElementById('ai-auto').checked) body.set('generate_ai_tests', 'auto');
+        const res = await fetch('/run', { method: 'POST', body });
         const { run_id } = await res.json();
-        currentRunId = run_id;
-        const source = new EventSource('/stream/' + run_id);
-
-        source.onmessage = (event) => {
-          const text = event.data;
-          if (text.startsWith('RESULT::')) {
-            appendResult(JSON.parse(text.slice(8)));
-          } else if (text.startsWith('AI_TESTS::')) {
-            showAiTests(JSON.parse(text.slice(10)));
-          } else if (text.startsWith('[error]')) {
-            appendLine(text, 'err');
-          } else {
-            appendLine(text);
-          }
-        };
-        source.addEventListener('done', () => {
-          source.close();
-          setRunning(false);
-        });
-        source.onerror = () => {
-          appendLine('[error] Connection to server lost.', 'err');
-          source.close();
-          setRunning(false);
-        };
+        startStream(run_id);
       } catch (err) {
         appendLine('[error] ' + err, 'err');
         setRunning(false);
       }
     });
 
-    updateSummary();
+    // --- Pattern database / mining ---
+    const mineBackdrop = document.getElementById('mine-backdrop');
+    const mineRepo = document.getElementById('mine-repo');
+    const mineError = document.getElementById('mine-error');
+    const mineStart = document.getElementById('mine-start');
+
+    async function loadPatterns() {
+      try {
+        const data = await (await fetch('/patterns')).json();
+        const user = data.user ? ` · ${data.user.toLocaleString()} mined` : '';
+        document.getElementById('pattern-summary').textContent = `${data.bundled.toLocaleString()} built in${user}`;
+        document.getElementById('pattern-list').replaceChildren(...data.repos.map(r => {
+          const li = document.createElement('li');
+          const name = document.createElement('span'); name.textContent = r.repo;
+          const count = document.createElement('span'); count.textContent = `${r.patterns_added} pattern(s)`;
+          li.append(name, count);
+          return li;
+        }));
+        if (!data.git_available) {
+          mineError.textContent = "Mining needs Git, which isn't installed on this computer (https://git-scm.com/downloads).";
+          mineError.hidden = false;
+        }
+        mineStart.disabled = !data.git_available;
+      } catch (err) {
+        document.getElementById('pattern-summary').textContent = 'unavailable';
+      }
+    }
+
+    openMineBtn.addEventListener('click', () => {
+      if (!mineStart.disabled) mineError.hidden = true;
+      mineBackdrop.classList.add('open');
+      mineRepo.focus();
+    });
+    document.getElementById('mine-cancel').addEventListener('click', () => mineBackdrop.classList.remove('open'));
+    mineBackdrop.addEventListener('click', (e) => { if (e.target === mineBackdrop) mineBackdrop.classList.remove('open'); });
+    mineRepo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) mineStart.click(); });
+
+    async function startMining(body) {
+      mineError.hidden = true;
+      try {
+        const res = await fetch('/mine', { method: 'POST', body });
+        const data = await res.json();
+        if (!res.ok) {
+          mineError.textContent = data.error;
+          mineError.hidden = false;
+          return; // stay in the dialog so the input can be corrected
+        }
+        mineBackdrop.classList.remove('open');
+        resetOutputs();
+        setRunning(true, 'Mining…');
+        startStream(data.run_id);
+      } catch (err) {
+        mineError.textContent = String(err);
+        mineError.hidden = false;
+      }
+    }
+
+    mineStart.addEventListener('click', () => {
+      const body = new FormData();
+      body.append('repo', mineRepo.value);
+      startMining(body);
+    });
+
+    const popCount = document.getElementById('pop-count');
+    const popMb = document.getElementById('pop-mb');
+    document.getElementById('mine-popular').addEventListener('click', () => {
+      const body = new FormData();
+      body.append('popular', popCount.value);
+      body.append('max_mb', popMb.value);
+      startMining(body);
+    });
+    document.getElementById('pop-preview').addEventListener('click', async () => {
+      const list = document.getElementById('pop-list');
+      list.replaceChildren(Object.assign(document.createElement('li'), {textContent: 'Looking up…'}));
+      try {
+        const data = await (await fetch(`/popular?count=${encodeURIComponent(popCount.value)}&max_mb=${encodeURIComponent(popMb.value)}`)).json();
+        const items = (data.repos || []).map(r => {
+          const li = document.createElement('li');
+          const name = document.createElement('span'); name.textContent = r.repo;
+          const meta = document.createElement('span');
+          meta.textContent = r.stars === null ? '' : `${r.stars.toLocaleString()} stars · ${r.size_mb} MB`;
+          li.append(name, meta);
+          return li;
+        });
+        if (data.note) items.unshift(Object.assign(document.createElement('li'), {textContent: data.note + '.'}));
+        list.replaceChildren(...items);
+      } catch (err) {
+        list.replaceChildren(Object.assign(document.createElement('li'), {textContent: String(err)}));
+      }
+    });
+
+    loadPatterns();
+    loadKeys();
   </script>
 </body>
 </html>

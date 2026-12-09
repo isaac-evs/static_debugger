@@ -6,3 +6,8 @@ __pycache__/
 .claude/
 build/
 dist/
+
+# Created at runtime by mining patterns from the UI / `cli.py --mine`
+user_patterns.db
+topRepositories/
+BugCommitsData/

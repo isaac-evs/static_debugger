@@ -114,6 +114,30 @@ types: `int`, `float`, `str`, `list`, `dict`). See any file in
 --mine owner/repo      Mine bug-fix patterns from a GitHub repo into the local database, instead of debugging
 ```
 
+## Seeing what the tool suspects
+
+When a run starts, the **Suspicious lines** panel shows the program the engine
+is analysing, each executed line shaded by its Ochiai suspiciousness (0 to 1,
+darker red = more suspicious), with `#1`-`#3` badges on the first lines it will
+try. Lines can tie on score, so the badge shows the search order, not a ranking
+of certainty. Line numbers refer to the *normalized* program (comments and
+docstrings stripped, re-printed by `astunparse`), which is why they can differ
+from your editor.
+
+## Mining more patterns
+
+The repair engine learns from a database of single-line bug fixes. **Mine
+more...** (next to *Pattern database*) adds more: give it a GitHub repository
+(`owner/name` or a pasted URL) and it downloads it temporarily, keeps commits
+that fix a bug by changing exactly one line of one `.py` file, and adds the new
+ones. It needs `git` installed and an internet connection; large repositories
+take several minutes, and Abort discards everything.
+
+Mined patterns go to `user_patterns.db` (in the project folder when running
+from source, in `~/.abindebugger` in the desktop app); the built-in
+`patterns.db` is never modified. The CLI reads `user_patterns.db` too, and
+`--mine` still writes to `patterns.db` as before.
+
 ## AI-assisted test case generation (optional)
 
 If you don't have a test suite yet, both the CLI and web interface can
@@ -154,7 +178,8 @@ AbinModel.py               Orchestrates one debugging run
 model/                     The repair engine (fault localization, hypothesis generation/testing, evaluation)
 model/misc/generate_test_cases.py  AI test case generation
 benchmarks/                Example buggy programs + test suites
-patterns.db                 Local database of mined bug-fix patterns the search draws from
+patterns.db                 Built-in database of mined bug-fix patterns the search draws from
+user_patterns.db            Patterns you mined from the UI (created on first use, git-ignored)
 ```
 
 ## License
@@ -165,3 +190,30 @@ GNU GPLv3 -- see [`LICENSE.md`](LICENSE.md).
 
 `CHANGELOG.md` has a running log of notable changes with the reasoning
 behind each one, if you want the history of how this project got here.
+
+
+## Test-suite analysis (mutation testing)
+
+After a run, the suite can be scored by mutation testing: small deliberate
+bugs are injected into the (repaired) function and each test either catches
+them or not. You get the mutation score, what each test contributes, the
+smallest set of tests that keeps 98% of the kills, which tests are removable,
+and CSV downloads of the minimal and full suites. In the app tick
+"Mutation-test the suite" (or "Score only" to skip the repair); from the CLI:
+
+    python cli.py --model benchmarks/Middle.py --tests benchmarks/Middle.csv --func middle1 \
+        --mutation --mutation-target 98 --max-tests 20 --minimal-suite-out minimal.csv
+    python cli.py ... --score-only        # score a suite without repairing
+
+With `--generate-ai-tests N` and a score below target, up to
+`--mutation-rounds` rounds of AI tests aimed at surviving mutants are added
+(kept only if they raise the score). Picking a model in the app also
+auto-selects its matching test suite and function.
+
+### How many AI tests?
+
+Don't guess a number: choose **Auto** in the AI test dialog (or
+`--generate-ai-tests auto`). The number is worked out from the function's
+complexity -- paths, boundaries, compound conditions, loops and input types --
+minus the tests you already have; `--estimate-tests` just prints it. The page
+also shows the suggestion under the form as soon as you pick a function.

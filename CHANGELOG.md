@@ -3,6 +3,93 @@
 A log of notable fixes and architectural changes, with the reasoning
 behind each one. Newest first.
 
+## Estimating how many tests to generate (Auto mode)
+
+**Module:** `model/misc/test_estimator.py` (new), `frontend/app.py` (`/estimate`, `generate_ai_tests=auto`), `frontend/templates/index.html`, `cli.py`, `frontend/AbinDebugger.spec`
+
+**Description:** The number of AI test cases used to be typed in by hand. It is now computed from the function: independent paths (cyclomatic complexity: if/elif, loops, except, conditional expressions, comprehension loops/filters, assert, match cases, every extra operand of and/or) + 1 boundary case per distinct relational comparison + 1 per compound and/or condition + 1 per loop (zero/one/many) + up to 3 input-domain cases (empty collections/strings, zero/negative numbers). Same-file functions the target calls are included. It reports `minimum` (paths only), `recommended` (all of it) and `thorough` (1.5x). The count asked of the LLM is recommended + 20% (some cases get dropped as duplicates or wrong) minus the tests the suite already has, capped at 60; 0 means the suite is already big enough. In Auto mode, later mutation-driven rounds ask for max(3, 25% of the target) cases each, and the mutation loop remains what measures what is actually missing.
+UI: "Choose how many cases automatically" in the AI dialog, and a live "Suggested for f(): about N tests (at least ..., thorough ...)" hint under the form (reasons in its tooltip) that follows the selected function and suite. CLI: `--generate-ai-tests auto`, and `--estimate-tests` to just print the estimate. Manual numbers still work.
+
+**Verified:** counting rules on hand-computed snippets (straight line, if/elif/else, nested and/or with a loop, helper functions counted and unused ones not, comprehensions), missing function, the 60 cap, `generate=0` when the suite is big; the `/estimate` route; a full Auto run through the server with a fake provider (asked for 8 = 15 target - 7 existing; mutation round asked for 4); manual mode unchanged; the page in headless Chrome (hint, tooltip, summary, hint follows function changes); CLI estimate and argument validation.
+**Not validated:** the formula is a structural heuristic, not calibrated against outcomes. A comparison with the minimal subsets of the benchmarks' hand-written suites showed no clear relationship (those suites only reach 65-91% mutation score, so their sizes say little). Treat the number as a sensible starting point; the mutation score is the real measure. No real LLM was called.
+
+---
+
+## API key manager (save, see, test, replace and remove LLM keys in the UI)
+
+**Module:** `model/misc/secrets_store.py` (new), `model/misc/generate_test_cases.py`, `frontend/app.py`, `frontend/templates/index.html`, `frontend/AbinDebugger.spec`
+
+**Description:** Keys used to be typed into a per-run box and forgotten. The header's "API keys" button (also reachable from the AI dialog) now opens a manager with one row per provider: a status pill (Saved / From ANTHROPIC_API_KEY etc. / Not set), the key masked (`sk-ant...abcd`), Show/Hide (auto-hides after 15 s), Test (one cheap authenticated request), Replace/Add and Remove. Saving checks the key first and, if the provider rejects it, asks for a second click to keep it anyway. The AI summary warns "no key for ..." before a run. Order of use: saved key, then the environment/`.env`; every generation path (UI, CLI, collaboration, iterative rounds) picks it up, and the per-run key boxes are gone.
+Stored in `~/.abindebugger/secrets.json` (home directory, so it can't be committed; written atomically, mode 0600 where the OS supports it). **Plain text**, like `.env`: without an OS keychain (not a dependency here) any encryption key would have to sit beside it.
+Protections on the `/keys` routes: loopback Host only (DNS rebinding), a custom header on every change (forged forms), `Cache-Control: no-store`, keys never logged or echoed in error messages. The page uses inline two-step buttons instead of `confirm()`, which is unreliable in the desktop webview.
+
+**Verified (macOS):** endpoints (save/clean/reject, reveal, delete, 403 without header or with a foreign Host, saved-over-env precedence, file mode 0600 inside a temp home, no leftover temp files), generation actually receiving the saved key, error text not leaking a key, and the dialog driven in headless Chrome (add with failed check, save anyway, show/hide, test, summary updates). Provider checks were stubbed in the page test and a bogus key was sent to a provider only in the unit test. **Not verified:** a valid key against each real provider; Windows (file permissions there rely on the profile folder); the desktop webview.
+
+---
+
+## Bulk mining: several repositories, or the most popular ones, in one go
+
+**Module:** `model/misc/mining_jobs.py` (new, shared clone/scan/cleanup code moved out of `frontend/app.py`), `model/misc/popular_repos.py` (new), `frontend/app.py`, `frontend/templates/index.html`, `cli.py`
+
+**Description:** "Mine more..." now takes several repositories (comma/space/newline separated) or "the N most popular Python projects" (1-50, with a size cap, default 300 MB). Popular ones come from GitHub's search API (`GITHUB_TOKEN` optional, for rate limits), skipping repositories already mined, archived ones, oversized ones, and curated lists/books/courses by name (they have no code to mine); if GitHub can't be reached a built-in list of well-known projects is used and the page says so. A preview button shows the list first. Repositories are mined one after another, each saved as it finishes: one failing (missing, private, clone error) is reported and skipped; aborting keeps finished ones and discards only the one in progress. CLI: `--mine-popular N [--mine-max-mb MB]`.
+
+The page also shows a "Mining results" panel after a job (per-repository new-pattern counts, failures with their reason, totals) and refreshes the pattern counter.
+
+**Found along the way:** a failed clone left an empty `topRepositories/<owner>` folder behind; now removed.
+
+**Verified:** offline with a fake GitHub (git `insteadOf`): 3-repo batch with one missing repo, re-mine dedupe, bad input (400), popular mode with a stubbed list, out-of-range count (400), abort after the first repo (kept it, no clones left, pre-existing clones untouched); live GitHub search from the server and from the page (headless Chrome). **Not verified:** a long real-world batch of large repositories; real Windows; the CLI `--mine-popular` path was written but not run.
+
+---
+
+## Collaborative test generation (several LLMs at once)
+
+**Module:** `model/misc/generate_test_cases.py` (`generate_frames`), `frontend/app.py`, `frontend/templates/index.html`, `cli.py`
+
+**Description:** Claude, ChatGPT and Gemini can now write the AI tests as a team. The requested cases are split between the chosen models; they take turns, and each later model is shown the cases already written and told to cover different behaviour. Duplicate inputs are dropped, ids are prefixed by author (`openai_T2`), a model that fails (bad key, outage) is skipped with a message, and only if all fail does generation fail. One model selected behaves exactly as before. The iterative mutation rounds use the same team. UI: "Use several models together" in the AI dialog (own model/key per provider); CLI: `--ai-collab anthropic,openai,gemini`.
+
+Also: AI tests added by the iterative mutation rounds now appear in the "AI-generated test cases" panel and its download (before, they were only in the full-suite download).
+
+**Verified:** with fake providers (no API keys here): turn order, hand-off of earlier cases into later prompts, duplicate removal, per-provider keys/models, one failing member, all failing, Flask end to end (suite, download), CLI argument validation, dialog in headless Chrome. **Not verified:** real provider calls.
+
+---
+
+## Mutation testing of the suite: scores, minimal suite, pruning, iterative AI rounds, test auto-detection
+
+**Module:** `model/misc/{mutation_testing,suite_analysis,test_detection}.py` (new), `model/misc/generate_test_cases.py`, `frontend/app.py`, `frontend/templates/index.html`, `cli.py`, `frontend/AbinDebugger.spec`
+
+**Description:**
+1. *Mutants and score.* AST mutants of the target function (operator swaps, boundary shifts, negated conditions, constant changes, `return None`, statement deletion); duplicates and no-ops dropped; seeded sample above 120. A test kills a mutant when the mutant's outcome (value, exception type, or timeout) differs from the reference's. Reference = the repaired program, else the program as given (flagged, since a buggy reference makes kills less meaningful). Tests whose reference outcome is not repeatable are reported and cannot kill.
+2. *Per-test contribution:* kills, unique kills, new kills in suite order, cumulative score.
+3. *Minimal suite* (greedy set cover) keeping >= target % (default 98) of the kills, optionally capped (`--max-tests 20`); tests outside it are listed as removable, fewest kills first; the minimal and full suites download as CSV.
+4. *Iterative?* Decided per run and reported: single pass if the target is met or no AI generator is configured; otherwise up to N rounds of AI tests aimed at surviving mutants, vetted against the reference, kept only if the score rises. The stop reason is always shown.
+5. *Auto-detection:* `/detect` pairs a model with suites by file name and by CSV columns matching function parameters; the page selects the suite and function.
+6. *Benchmark score:* `--score-only` (CLI) / "Score only" (UI) scores a suite against the program without repairing.
+
+**Cross-platform:** no signals/fork; the per-test timeout runs the test on a daemon thread and injects an exception (`PyThreadState_SetAsyncExc`), abandoning the thread if the code swallows it; CLI output is ASCII and tolerant of legacy console code pages; CSV written with explicit newline/encoding; paths returned by `/detect` use forward slashes.
+
+**Verified (macOS):** engine battery (infinite loop, exception-swallowing loop abandoned in ~1.3 s, input mutation isolation, non-deterministic test, printing target, NQueens), end-to-end through the Flask routes (repair + analysis, downloads, score-only), CLI incl. `PYTHONUTF8=0 PYTHONIOENCODING=cp1252`, page driven in headless Chrome and screenshotted. Iterative rounds were exercised with a fake generator only (no API key). **Not verified:** a real Windows machine or the Windows build; real LLM rounds. Known limit: a buggy reference that loops on most tests (e.g. HappyNumber unrepaired) is slow and hits the 60 s budget, reported as partial.
+
+---
+
+## Mine patterns from the UI, suspicious-line view, light console; fix a tracer-pollution regression
+
+**Module:** `frontend/app.py`, `frontend/templates/index.html`, `model/misc/pattern_store.py` (new), `model/misc/bug_mining.py`, `model/HypothesisGenerator.py`, `model/core/{AbinDebugger,ModelTester}.py`, `AbinModel.py`, `cli.py`, `.gitignore`, docs
+
+**Description:**
+1. *Mining.* "Mine more..." clones a GitHub repo (as a `git clone` subprocess, so it reports progress, can be cancelled, and fails with a readable message), runs the existing miner, and stores new patterns in a separate `user_patterns.db`, deduplicated by commit hash against both databases (the shipped one already holds repeats: 31,402 rows, 30,679 distinct commits). The shipped `patterns.db` stays read-only (checksum unchanged after mining in the frozen app); `HypothesisGenerator` now reads both. Clones this job created are removed afterwards; pre-existing ones never are. Abort discards everything. `mineBugCommitsFromRepo` gained an optional `should_stop`.
+2. *Suspicious lines.* `get_influence_path` computed an Ochiai score per line and discarded it; it now keeps `influence_scores`, and `AbinModel.on_localization` fires once after the first localization (before any hypothesis). The panel shades every executed line by score and badges the search order (#1-#3). It shows the localizer's *normalized* source, because that is what the line numbers refer to.
+3. *Console* is white with black text; every colour is >= 4.5:1 (checked, not eyeballed).
+
+**Impact / found along the way:**
+- **Regression from the Windows timer fix (mine):** `threading.Timer` was created inside the traced `with debugger:` block, so `Thread.__init__ -> WeakSet.add` was recorded as coverage. Candidates are filtered by function *name* only, so a target named `add` (or `start`, `wait`, `run`...) got bogus candidates (`_weakrefset.py` lines 85/86/88); which one the search tried first depended on the hash seed, and a bogus one aborted the generator. A toy `add` repair succeeded in 8/20 runs. The timer is now armed before the tracer is on: 20/20, and the candidates are exactly the program's lines. Never showed on the shipped benchmarks (`middle1`, ...), whose names don't collide.
+- `import pydriller` raises without a `git` executable, so mining code is imported lazily; the app and repairs work on a machine with no Git (verified), and mining says how to install it.
+- A mining job that raised before its `try` leaked the job lock (every later job: "already running"); setup is now inside the `try`.
+- Pre-existing, **not fixed**: ties in suspiciousness are broken by set iteration order, so `#1`/`#2` between equal-score lines can swap between runs.
+
+**Verified:** Offline harness with a fake GitHub (git `insteadOf` via env vars, no config touched) and an *empty* shipped DB, so only mined patterns can fix anything: toy bug unrepairable before mining, repaired after (also via the CLI, 20/20; 6/6 failures without the user DB); 1 of 3 fix-like commits kept; dedupe on re-mine; abort mid-scan (1,500-commit repo) and mid-clone (slow fake git, 0.1s, process terminated); concurrent job -> 409; hostile repo names rejected (16) and URL forms accepted; missing repo; pre-existing clone and unrelated clones untouched; no Git. Real `kennethreitz/records` mined through the existing code (378 commits, 4 patterns). Lookup refactor compared to `HEAD` on 38 real lookups: identical. Frozen `.app` built and driven: mining, suspicious event, and the shipped DB byte-identical afterwards. Page checked in jsdom (heat, ties, XSS-safe text, dialog flows, no-git state, regressions in run/abort/downloads) and rendered in headless Chrome on real data. **Not verified:** real Windows (clone-directory removal with open handles is written defensively but untested), mining a large real repo, the CLI's `--mine` path.
+
+---
+
 ## View and download the repaired program (.py); fix "no defect" reported as a repair
 
 **Module:** `frontend/app.py`, `frontend/templates/index.html`, `frontend/desktop.py`, `cli.py`, `README.md`, `guide.md`

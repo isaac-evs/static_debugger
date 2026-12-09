@@ -34,6 +34,8 @@ from google import genai
 from google.genai import types as genai_types
 from openai import OpenAI
 
+from model.misc import secrets_store
+
 # Kept in sync with the castType branches in AbinModel.parse_csv_data.
 SUPPORTED_CAST_TYPES = {'int', 'float', 'str', 'list', 'dict'}
 
@@ -89,7 +91,8 @@ def get_function_source_and_params(source_path: Path, function_name: str) -> Tup
     raise ValueError(f"Function '{function_name}' not found in {source_path}")
 
 
-def build_prompt(function_source: str, function_name: str, params: List[str], num_cases: int) -> str:
+def build_prompt(function_source: str, function_name: str, params: List[str], num_cases: int,
+                 extra_instructions: str = '') -> str:
     """ Builds the test-generation prompt for the given function.
     :rtype: str
     """
@@ -126,7 +129,7 @@ strings, one per parameter in that order, each a JSON-encoded literal \
 - `expected_output` must likewise be a single JSON-encoded literal string.
 - `test_id` values must be unique (e.g. T001, T002, ...).
 - `description` is a short one-line rationale for what the case covers.
-"""
+{extra_instructions}"""
 
 
 def _to_csv_cell(value, cast_type: str) -> str:
@@ -226,7 +229,8 @@ _PROVIDER_CALLS = {
 
 
 def _generate_suite(source_path: str, function_name: str, param_types: Dict[str, str],
-        num_cases: int, provider: str, model: str, api_key: str = None) -> Tuple[TestCaseSuite, List[str]]:
+        num_cases: int, provider: str, model: str, api_key: str = None,
+        extra_instructions: str = '') -> Tuple[TestCaseSuite, List[str]]:
     """ Calls the given LLM provider to generate a TestCaseSuite for the
     target function.
 
@@ -254,7 +258,9 @@ def _generate_suite(source_path: str, function_name: str, param_types: Dict[str,
             f"Supported types: {sorted(SUPPORTED_CAST_TYPES)}."
         )
 
-    prompt = build_prompt(function_source, function_name, params, num_cases)
+    if not api_key:
+        api_key = secrets_store.get_key(provider)  # saved in the app, else the environment/.env
+    prompt = build_prompt(function_source, function_name, params, num_cases, extra_instructions)
     suite = _PROVIDER_CALLS[provider](prompt, model or DEFAULT_MODELS[provider], api_key)
     return suite, params
 
@@ -298,15 +304,86 @@ def generate_test_cases(source_path: str, function_name: str, param_types: Dict[
 
 def generate_test_case_frames(source_path: str, function_name: str, param_types: Dict[str, str],
         num_cases: int = 10, provider: str = 'anthropic', model: str = None,
-        api_key: str = None) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        api_key: str = None, extra_instructions: str = '') -> Tuple[pd.DataFrame, pd.DataFrame]:
     """ One LLM call, both renderings of the result: the typed frame
     `AbinModel.inject_tests()` needs, and the benchmarks/*.csv-shaped frame
     for showing/exporting the same cases (rows line up 1:1).
     :rtype: Tuple[pd.DataFrame, pd.DataFrame]  (injectable, csv_shaped)
     """
-    suite, params = _generate_suite(source_path, function_name, param_types, num_cases, provider, model, api_key)
+    suite, params = _generate_suite(source_path, function_name, param_types, num_cases, provider, model, api_key,
+                                    extra_instructions)
     return (build_injectable_dataframe(suite, params, param_types),
             build_dataframe(suite, params, param_types))
+
+
+def _already_written(frame: pd.DataFrame, params: List[str], limit: int = 40) -> str:
+    """ Prompt text listing cases teammates already produced (inputs -> expected). """
+    lines = [f"- ({', '.join(repr(r[p]) for p in params)}) -> {r['expected_output']!r}"
+             for _, r in frame.head(limit).iterrows()]
+    return ("\nOther test authors on this task have ALREADY written the cases below. Do not repeat or "
+            "trivially vary them; cover different behaviours, boundaries and failure modes.\n"
+            + "\n".join(lines) + "\n")
+
+
+def generate_frames(source_path: str, function_name: str, param_types: Dict[str, str], num_cases: int,
+                    participants: List[Dict[str, str]], extra_instructions: str = '',
+                    progress=None) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """ Generates tests with one or several LLMs.
+
+    `participants` is a list of {"provider", "model", "api_key"} (model/api_key
+    optional). With one participant this is exactly generate_test_case_frames.
+    With several they work as a team, taking turns: the cases are split between
+    them, and each later participant is shown what the earlier ones wrote and
+    asked for different cases. Duplicate inputs are dropped, ids are prefixed
+    with the author (`anthropic_T001`), and a participant that fails (bad key,
+    outage) is skipped with a message; only if all fail does this raise.
+    :rtype: Tuple[pd.DataFrame, pd.DataFrame]  (injectable, csv_shaped)
+    """
+    say = progress or (lambda _m: None)
+    if not participants:
+        raise ValueError("No AI provider selected.")
+    if len(participants) == 1:
+        p = participants[0]
+        return generate_test_case_frames(source_path, function_name, param_types, num_cases, p["provider"],
+                                         p.get("model") or None, p.get("api_key") or None, extra_instructions)
+    params = list(param_types)
+    n = len(participants)
+    typed: List[pd.DataFrame] = []
+    shown: List[pd.DataFrame] = []
+    seen = set()
+    errors = []
+    for i, p in enumerate(participants):
+        share = num_cases // n + (1 if i < num_cases % n else 0)
+        if share <= 0:
+            continue
+        name = p["provider"]
+        so_far = pd.concat(typed, ignore_index=True) if typed else None
+        extra = extra_instructions + (_already_written(so_far, params) if so_far is not None else '')
+        say(f"  {name}: writing {share} case(s)" + (f" (after seeing {len(so_far)} from the others)" if so_far is not None else "") + "...")
+        try:
+            t, c = generate_test_case_frames(source_path, function_name, param_types, share, name,
+                                             p.get("model") or None, p.get("api_key") or None, extra)
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+            say(f"  [error] {name} failed ({e}); continuing with the others.")
+            continue
+        keep = []
+        for idx, row in t.iterrows():
+            key = repr([row[x] for x in params])
+            keep.append(key not in seen)
+            seen.add(key)
+        dropped = keep.count(False)
+        if dropped:
+            say(f"  {name}: dropped {dropped} duplicate case(s).")
+        mask = pd.Series(keep, index=t.index)
+        t, c = t[mask].reset_index(drop=True), c[mask].reset_index(drop=True)
+        ids = [f"{name}_{x}" for x in t["test_cases"]]
+        t["test_cases"], c["test_cases"] = ids, ids
+        typed.append(t)
+        shown.append(c)
+    if not typed:
+        raise RuntimeError("; ".join(errors) or "no test cases were generated")
+    return pd.concat(typed, ignore_index=True), pd.concat(shown, ignore_index=True)
 
 
 def write_csv(df: pd.DataFrame, output_path: str) -> None:

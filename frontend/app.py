@@ -42,15 +42,18 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 from textwrap import dedent
+from urllib.parse import urlsplit
 
 if getattr(sys, "frozen", False):
     # Inside a PyInstaller bundle: bundled data files (templates/,
@@ -79,7 +82,12 @@ import logger as AbinLogging
 from AbinModel import AbinModel, parse_csv_data
 from model.core.ModelTester import PassedTest
 from model.HypothesisRefinement import AbductionSchema
-from model.misc.generate_test_cases import DEFAULT_MODELS, PROVIDERS, generate_test_case_frames
+from model.misc import pattern_store, secrets_store, suite_analysis
+from model.misc.mining_jobs import mine_repos, parse_repo, parse_repo_list
+from model.misc.popular_repos import fetch_popular
+from model.misc.test_estimator import OVERSAMPLE, estimate_tests
+from model.misc.test_detection import detect_tests
+from model.misc.generate_test_cases import DEFAULT_MODELS, PROVIDERS, generate_frames
 
 # patterns.db (the mined bug-fix pattern database HypothesisGenerator reads
 # from -- read-only outside of cli.py --mine) ships as a bundled resource,
@@ -88,6 +96,9 @@ from model.misc.generate_test_cases import DEFAULT_MODELS, PROVIDERS, generate_t
 # relative "patterns.db", which would otherwise silently resolve to an
 # empty DB under DATA_DIR and starve the search of every learned pattern.
 DebugController.APP_SETTINGS["SQLITE_DB_PATH"] = str(RESOURCE_ROOT / "patterns.db")
+# Patterns mined through the UI go here (writable, survives app updates) and are
+# read next to the shipped database -- see model/misc/pattern_store.py.
+DebugController.APP_SETTINGS["USER_PATTERNS_DB_PATH"] = str(DATA_DIR / "user_patterns.db")
 
 app = Flask(__name__, template_folder=str(RESOURCE_ROOT / "frontend" / "templates"))
 
@@ -107,6 +118,8 @@ _MAX_STORED_RESULTS = 30  # bounds memory for a long-lived local session
 
 RUN_AI_TESTS = {}  # run_id -> CSV text of the LLM-generated test cases, for /ai-tests download
 RUN_REPAIRS = {}  # run_id -> (filename, source) of a successfully repaired program, for /repaired download
+
+RUN_SUITES = {}  # run_id -> {"pruned": csv, "full": csv}, the analysed suite, for /suite download
 
 RUN_CANCEL_EVENTS = {}  # run_id -> threading.Event, set by /abort, checked by AbinModel._search
 
@@ -171,6 +184,32 @@ def list_functions(model_path: str) -> list:
     return [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
 
+def _suspicious_payload(function: str, src_lines, influence_path, scores) -> dict:
+    """ The data behind the "suspicious lines" view: every line of the program
+    the fault localizer analysed, with its Ochiai suspiciousness (None for lines
+    no test executed) and its place in the order the search will try them.
+
+    Scores and ranks are separate on purpose: lines can tie on score, and the
+    rank breaks ties by proximity to the top line, so a lower rank is not
+    necessarily a lower score.
+    :rtype: dict
+    """
+    rank_of = {}
+    for position, (_, lineno) in enumerate(influence_path, 1):
+        rank_of.setdefault(lineno, position)
+    score_of = {}
+    for (_, lineno), score in scores.items():
+        score_of[lineno] = max(score, score_of.get(lineno, score))
+    return {
+        "function": function,
+        "ranked": len(rank_of),
+        "lines": [
+            {"n": n, "text": text, "score": score_of.get(n), "rank": rank_of.get(n)}
+            for n, text in enumerate(src_lines, 1)
+        ],
+    }
+
+
 class _QueueLogHandler(logging.Handler):
     """ Forwards a single run's debugging_logger records into its SSE
     queue, filtered to the run's own worker thread so concurrent runs
@@ -206,10 +245,15 @@ def _execute_run(run_id: str, q: queue.Queue, form: dict, cancel_event: threadin
         func_name = form.get("func", "")
         complexity = int(form.get("complexity") or 3)
         schema = form.get("schema", "DFS")
-        num_ai_tests = int(form.get("generate_ai_tests") or 0)
-        ai_provider = form.get("ai_provider") or "anthropic"
-        ai_model = form.get("ai_model") or DEFAULT_MODELS.get(ai_provider)
-        api_key = form.get("api_key") or None  # never logged, never persisted -- used for this run only
+        ai_auto = (form.get("generate_ai_tests") or "").strip().lower() == "auto"  # size it from the code
+        num_ai_tests = 0 if ai_auto else int(form.get("generate_ai_tests") or 0)
+        participants = _participants(form)  # keys are never logged or persisted -- used for this run only
+        ai_label = ", ".join(f"{p['provider']}/{p['model']}" for p in participants)
+        do_mutation = form.get("mutation") == "on" or form.get("score_only") == "on"
+        score_only = form.get("score_only") == "on"
+        target = min(max(float(form.get("mutation_target") or 98), 1.0), 100.0) / 100.0
+        max_rounds = max(1, int(form.get("mutation_rounds") or 3))
+        max_tests = int(form["mutation_max_tests"]) if (form.get("mutation_max_tests") or "").strip() else None
 
         q.put(f"Loading test suite from {tests_path}...")
         try:
@@ -219,8 +263,10 @@ def _execute_run(run_id: str, q: queue.Queue, form: dict, cancel_event: threadin
             return
         test_cases, parsed_types = parse_csv_data(df)
 
-        q.put(f"Initializing repair for '{func_name}' in '{model_path}'...")
-        q.put(f"Complexity: {complexity} | Schema: {schema}")
+        raw_suite = df
+        if not score_only:
+            q.put(f"Initializing repair for '{func_name}' in '{model_path}'...")
+            q.put(f"Complexity: {complexity} | Schema: {schema}")
         try:
             abin = AbinModel(
                 function_name=func_name,
@@ -233,38 +279,41 @@ def _execute_run(run_id: str, q: queue.Queue, form: dict, cancel_event: threadin
             q.put(f"[error] Failed to initialize AbinModel: {e}")
             return
         abin.cancel_event = cancel_event
+        # Sent the moment the original program has been localized -- before any
+        # hypothesis is tried -- so the view is there while the search runs.
+        abin.on_localization = lambda src_lines, path, scores: q.put(
+            "SUSPICIOUS::" + json.dumps(_suspicious_payload(func_name, src_lines, path, scores)))
 
+        round_tests = num_ai_tests  # how many cases each later (mutation-driven) round asks for
+        if ai_auto and not cancel_event.is_set():
+            est = estimate_tests(Path(model_path).read_text(encoding="utf-8"), func_name,
+                                 param_types_of(parsed_types), existing=len(test_cases))
+            q.put(f"Estimated test need for {func_name}(): about {est['recommended']} "
+                  f"(at least {est['minimum']}, thorough {est['thorough']}) -- " + "; ".join(est["reasons"]) + ".")
+            num_ai_tests = est["generate"]
+            round_tests = max(3, math.ceil(est["target"] * 0.25))
+            if num_ai_tests == 0:
+                q.put(f"The suite already has {len(test_cases)} test(s), enough for the estimate; "
+                      "not generating more up front (the mutation rounds can still add some).")
+            else:
+                q.put(f"Asking for {num_ai_tests} new case(s): target {est['target']} "
+                      f"(recommended + {round((OVERSAMPLE - 1) * 100)}% for cases that get dropped) minus the {len(test_cases)} existing.")
         if num_ai_tests > 0 and not cancel_event.is_set():
             param_types = dict(zip(parsed_types["input_args"], parsed_types["type"]))
-            q.put(f"Generating {num_ai_tests} AI-authored test case(s) via {ai_provider}/{ai_model}...")
+            q.put(f"Generating {num_ai_tests} AI-authored test case(s) via {ai_label}"
+                  + (" (taking turns)" if len(participants) > 1 else "") + "...")
             try:
-                ai_tests, ai_tests_csv = generate_test_case_frames(
-                    source_path=model_path,
-                    function_name=func_name,
-                    param_types=param_types,
-                    num_cases=num_ai_tests,
-                    provider=ai_provider,
-                    model=ai_model,
-                    api_key=api_key,
-                )
+                ai_tests, ai_tests_csv = generate_frames(
+                    model_path, func_name, param_types, num_ai_tests, participants, progress=q.put)
             except Exception as e:
                 q.put(f"[error] AI test generation failed: {e}. Continuing without AI-generated tests.")
             else:
                 abin.inject_tests(ai_tests)
+                raw_suite = pd.concat([df, ai_tests_csv.reindex(columns=df.columns)], ignore_index=True)
                 q.put(f"Injected {len(ai_tests)} AI-generated test case(s). Test suite size: {len(abin.test_suite)}")
                 # Shown/exported as soon as they exist -- not only if the repair
                 # succeeds -- since they're worth reviewing either way.
-                if len(RUN_AI_TESTS) >= _MAX_STORED_RESULTS:
-                    RUN_AI_TESTS.pop(next(iter(RUN_AI_TESTS)))
-                RUN_AI_TESTS[run_id] = ai_tests_csv.to_csv(index=False)
-                q.put("AI_TESTS::" + json.dumps({
-                    "provider": ai_provider,
-                    "model": ai_model,
-                    "columns": [str(c) for c in ai_tests_csv.columns],
-                    "rows": [[str(v) for v in row] for row in ai_tests_csv.itertuples(index=False)],
-                    "download_url": f"/ai-tests/{run_id}.csv",
-                    "filename": f"abindebugger_ai_tests_{run_id[:8]}.csv",
-                }))
+                _publish_ai_tests(run_id, q, ai_tests_csv, participants)
             # AI generation is a blocking network call, not interruptible via
             # cancel_event -- if the user aborted while it was in flight, skip
             # straight to reporting the abort instead of starting the search.
@@ -272,6 +321,13 @@ def _execute_run(run_id: str, q: queue.Queue, form: dict, cancel_event: threadin
         if cancel_event.is_set():
             q.put("Aborted by user.")
             q.put("RESULT::" + json.dumps({"status": "aborted", "message": "Aborted by user.", "code": None}))
+            return
+
+        if score_only:
+            _execute_mutation(run_id, q, cancel_event, model_path, func_name, abin.test_suite, raw_suite, len(df),
+                              None, target, max_rounds, max_tests, round_tests, participants,
+                              param_types_of(parsed_types))
+            q.put("RESULT::" + json.dumps({"status": "scored", "message": "Suite analysis finished.", "code": None}))
             return
 
         try:
@@ -326,10 +382,162 @@ def _execute_run(run_id: str, q: queue.Queue, form: dict, cancel_event: threadin
         RUN_RESULTS[run_id] = _build_results_csv(test_ids, prev_observation, new_observation)
 
         q.put("RESULT::" + json.dumps(result))
+        if do_mutation and not cancel_event.is_set():
+            _execute_mutation(run_id, q, cancel_event, model_path, func_name, abin.test_suite, raw_suite, len(df),
+                              result["code"] if result["status"] == "success" else None,
+                              target, max_rounds, max_tests, round_tests, participants,
+                              param_types_of(parsed_types))
     finally:
         logger_obj.removeHandler(handler)
         logger_obj.setLevel(prev_level)
         RUN_CANCEL_EVENTS.pop(run_id, None)
+        q.put(_DONE)
+
+
+def _publish_ai_tests(run_id, q, ai_tests_csv, participants) -> None:
+    """ Stores the AI-written cases for download and sends them to the page's
+    "AI-generated test cases" panel (called again when later rounds add more). """
+    if len(RUN_AI_TESTS) >= _MAX_STORED_RESULTS and run_id not in RUN_AI_TESTS:
+        RUN_AI_TESTS.pop(next(iter(RUN_AI_TESTS)))
+    RUN_AI_TESTS[run_id] = ai_tests_csv.to_csv(index=False)
+    q.put("AI_TESTS::" + json.dumps({
+        "provider": ", ".join(p["provider"] for p in participants),
+        "model": ", ".join(p["model"] for p in participants),
+        "columns": [str(c) for c in ai_tests_csv.columns],
+        "rows": [[str(v) for v in row] for row in ai_tests_csv.itertuples(index=False)],
+        "download_url": f"/ai-tests/{run_id}.csv",
+        "filename": f"abindebugger_ai_tests_{run_id[:8]}.csv",
+    }))
+
+
+def _participants(form: dict) -> list:
+    """ The LLMs to generate with. `ai_collab` (JSON list of {provider, model, api_key}) with two or
+    more entries means they collaborate; otherwise the single-provider fields are used.
+    :rtype: list
+    """
+    chosen = []
+    try:
+        for item in json.loads(form.get("ai_collab") or "[]"):
+            if item.get("provider") in PROVIDERS and all(c["provider"] != item["provider"] for c in chosen):
+                chosen.append({"provider": item["provider"],
+                               "model": item.get("model") or DEFAULT_MODELS[item["provider"]],
+                               "api_key": None})  # keys come from the key manager (secrets_store), never the form
+    except (ValueError, AttributeError, TypeError):
+        chosen = []
+    if len(chosen) >= 2:
+        return chosen
+    provider = form.get("ai_provider") or "anthropic"
+    return [{"provider": provider, "model": form.get("ai_model") or DEFAULT_MODELS.get(provider),
+             "api_key": None}]
+
+
+def param_types_of(parsed_types) -> dict:
+    """ {parameter: csv type} of a parsed suite. :rtype: dict """
+    return dict(zip(parsed_types["input_args"], parsed_types["type"]))
+
+
+def _execute_mutation(run_id, q, cancel_event, model_path, func_name, parsed, raw, base_rows, repaired_source,
+                      target, max_rounds, max_tests, round_tests, participants,
+                      param_types) -> None:
+    """ Scores the suite against mutants of the repaired program (or of the
+    program as given when there is no repair), optionally improving it
+    iteratively, and streams the result to the page. Never raises: a failure
+    here must not take down a repair that already succeeded. """
+    try:
+        original = Path(model_path).read_text(encoding="utf-8")
+        reference = repaired_source if repaired_source else original
+        q.put("")
+        q.put("Mutation testing the suite against "
+              + ("the repaired program..." if repaired_source else "the program as given (no repair available)..."))
+        generator = None
+        if round_tests > 0:
+            generator = lambda extra: generate_frames(
+                model_path, func_name, param_types, round_tests, participants, extra, progress=q.put)
+        data = suite_analysis.analyze(
+            reference, func_name, parsed, raw, target=target, max_rounds=max_rounds, generator=generator,
+            max_tests=max_tests, should_stop=cancel_event.is_set, progress=q.put)
+        for line in suite_analysis.summary_lines(data):
+            q.put(line)
+        if len(data["final_raw"]) > len(raw):  # iterative rounds added AI tests: show them with the others
+            _publish_ai_tests(run_id, q, data["final_raw"].iloc[base_rows:], participants)
+        if len(RUN_SUITES) >= _MAX_STORED_RESULTS:
+            RUN_SUITES.pop(next(iter(RUN_SUITES)))
+        RUN_SUITES[run_id] = {"pruned": data["pruned_csv"], "full": data["final_raw"].to_csv(index=False)}
+        payload = suite_analysis.public(data)
+        payload["reference"] = "repaired" if repaired_source else "original"
+        payload["downloads"] = {
+            "pruned": {"url": f"/suite/{run_id}.csv?kind=pruned", "filename": f"abindebugger_minimal_suite_{run_id[:8]}.csv"},
+            "full": {"url": f"/suite/{run_id}.csv?kind=full", "filename": f"abindebugger_full_suite_{run_id[:8]}.csv"},
+        }
+        q.put("MUTATION::" + json.dumps(payload))
+    except Exception as e:
+        q.put(f"[error] Mutation analysis failed: {e}")
+
+
+_MINE_LOCK = threading.Lock()  # one mining job at a time: two clones of one repo would collide
+
+
+def _execute_mine(run_id: str, q: queue.Queue, spec: dict, cancel_event: threading.Event) -> None:
+    """ Mines one or many GitHub repositories (an explicit list, or the most
+    popular Python projects) and adds the new patterns to the user database.
+    Each repository is saved when it finishes; aborting keeps those and
+    discards only the one in progress. """
+    # Everything that can raise lives inside the try: the finally below is the
+    # only thing that releases _MINE_LOCK and ends the stream, so a failure
+    # before it would leave every later mining request stuck on "already running".
+    handler = None
+    logger_obj = AbinLogging.mining_logger
+    prev_level = logger_obj.level
+    start_time = time.time()
+    try:
+        handler = _QueueLogHandler(q, threading.get_ident())
+        logger_obj.addHandler(handler)
+        logger_obj.setLevel(logging.INFO)  # visible in the live terminal regardless of .env LOG_LEVEL
+        user_db = DebugController.APP_SETTINGS["USER_PATTERNS_DB_PATH"]
+        shipped_db = DebugController.APP_SETTINGS["SQLITE_DB_PATH"]
+        repos = spec.get("repos")
+        if repos is None:
+            already = [r["repo"] for r in pattern_store.pattern_summary(shipped_db, user_db)["repos"]]
+            q.put(f"Looking up the {spec['popular']} most popular Python repositories on GitHub "
+                  f"(skipping {len(already)} already mined, and any over {spec['max_mb']} MB)...")
+            found, note = fetch_popular(spec["popular"], spec["max_mb"], already)
+            if note:
+                q.put(f"Note: {note}.")
+            if not found:
+                q.put("[error] No repositories to mine.")
+                return
+            q.put("Will mine: " + ", ".join(r["repo"] for r in found))
+            repos = [parse_repo(r["repo"]) for r in found]
+        result = mine_repos(repos, user_db=user_db, shipped_db=shipped_db, say=q.put, cancel_event=cancel_event)
+        done, failed = result["mined"], result["failed"]
+        summary = (f"{result['inserted']} new pattern(s) added from {len(done)} repositor{'y' if len(done) == 1 else 'ies'}"
+                   + (f"; {result['duplicates']} already known" if result["duplicates"] else "")
+                   + f" ({result['commits_scanned']} commits scanned)."
+                   + (f" {len(failed)} failed: " + ", ".join(f['repo'] for f in failed) + "." if failed else ""))
+        if result["aborted"]:
+            summary = "Aborted by user. Finished repositories were kept: " + summary
+            q.put(summary)
+            q.put("RESULT::" + json.dumps({"status": "aborted", "message": summary, "code": None}))
+            return
+        if done and result["inserted"] == 0:
+            summary += " Only commits that change exactly one line of one .py file are usable, so many repositories yield few or none."
+        if not done and failed:
+            q.put("RESULT::" + json.dumps({"status": "failed", "message": summary, "code": None}))
+            return
+        q.put("RESULT::" + json.dumps({
+            "status": "mined", "message": summary, "code": None,
+            "mined": {"repos": done, "failed": failed, "inserted": result["inserted"],
+                      "duplicates": result["duplicates"], "commits_scanned": result["commits_scanned"],
+                      "seconds": round(time.time() - start_time, 1)},
+        }))
+    except Exception as e:
+        q.put(f"[error] Mining failed: {e}")
+    finally:
+        if handler is not None:
+            logger_obj.removeHandler(handler)
+        logger_obj.setLevel(prev_level)
+        RUN_CANCEL_EVENTS.pop(run_id, None)
+        _MINE_LOCK.release()
         q.put(_DONE)
 
 
@@ -356,6 +564,118 @@ def functions():
         return jsonify({"error": str(e)}), 400
 
 
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+@app.before_request
+def _protect_keys():
+    """ The key routes hand out secrets, so they only answer the local page itself:
+    the Host must be the loopback name (defeats DNS rebinding) and changes need a
+    header a cross-site form cannot send (defeats forged requests). """
+    if not request.path.startswith("/keys"):
+        return None
+    host = urlsplit("//" + (request.host or "")).hostname or ""
+    if host.lower() not in _LOCAL_HOSTS:
+        return jsonify({"error": "Key management is only available from this computer."}), 403
+    if request.method != "GET" and request.headers.get("X-AbinDebugger") != "1":
+        return jsonify({"error": "Missing request header."}), 403
+    return None
+
+
+@app.after_request
+def _no_store_keys(resp):
+    if request.path.startswith("/keys"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/keys", methods=["GET"])
+def keys():
+    return jsonify({"keys": secrets_store.status(), "path": str(secrets_store.secrets_path())})
+
+
+@app.route("/keys/<provider>", methods=["PUT"])
+def save_key(provider):
+    try:
+        key = secrets_store.clean_key(provider, request.form.get("key", ""))
+        secrets_store.save_key(provider, key)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except OSError as e:
+        return jsonify({"error": f"Couldn't write the key file: {e.strerror or e}"}), 500
+    return jsonify({"ok": True})
+
+
+@app.route("/keys/<provider>", methods=["DELETE"])
+def remove_key(provider):
+    if provider not in secrets_store.ENV_VARS:
+        return jsonify({"error": "Unknown provider."}), 404
+    try:
+        secrets_store.delete_key(provider)
+    except OSError as e:
+        return jsonify({"error": f"Couldn't update the key file: {e.strerror or e}"}), 500
+    return jsonify({"ok": True})
+
+
+@app.route("/keys/<provider>/reveal", methods=["GET"])
+def reveal_key(provider):
+    source, key = secrets_store.key_source(provider)
+    if not key:
+        return jsonify({"error": "No key set."}), 404
+    return jsonify({"key": key, "source": source})
+
+
+@app.route("/keys/<provider>/test", methods=["POST"])
+def test_key(provider):
+    """ Checks the key typed in the box (not yet saved) if given, else the one in use. """
+    if provider not in secrets_store.ENV_VARS:
+        return jsonify({"error": "Unknown provider."}), 404
+    typed = request.form.get("key", "").strip()
+    try:
+        key = secrets_store.clean_key(provider, typed) if typed else secrets_store.get_key(provider)
+    except ValueError as e:
+        return jsonify({"ok": False, "message": str(e)})
+    if not key:
+        return jsonify({"ok": False, "message": "No key set."})
+    ok, message = secrets_store.check_key(provider, key)
+    return jsonify({"ok": ok, "message": message})
+
+
+@app.route("/detect", methods=["GET"])
+def detect():
+    """ Automatic test-case detection for a model: the suites that fit it
+    (by name and by matching columns) and the functions those suites exercise. """
+    model = request.args.get("model", "")
+    if not model:
+        return jsonify({"tests": []})
+    try:
+        _, tests = list_benchmark_files()
+        found = detect_tests(resolve_path(model), [resolve_path(t) for t in tests])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    root = str(RESOURCE_ROOT)
+    for d in found:
+        d["path"] = Path(d["path"]).relative_to(root).as_posix()  # same form the dropdown uses on every OS
+    return jsonify({"tests": found})
+
+
+@app.route("/estimate", methods=["GET"])
+def estimate():
+    """ How many tests the function needs, from its code (and the chosen suite's size). """
+    model, func, tests = (request.args.get(k, "") for k in ("model", "func", "tests"))
+    if not model or not func:
+        return jsonify({"error": "model and func are required"}), 400
+    try:
+        types, existing = None, 0
+        if tests:
+            df = pd.read_csv(resolve_path(tests), keep_default_na=False)
+            existing = len(df)
+            types = {c.split(":")[0].strip(): c.split(":")[1].strip() for c in df.columns[2:] if ":" in c}
+        return jsonify(estimate_tests(Path(resolve_path(model)).read_text(encoding="utf-8"), func, types, existing))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
 @app.route("/run", methods=["POST"])
 def run():
     run_id = uuid.uuid4().hex
@@ -365,6 +685,56 @@ def run():
     RUN_CANCEL_EVENTS[run_id] = cancel_event
     threading.Thread(target=_execute_run, args=(run_id, q, request.form.to_dict(), cancel_event), daemon=True).start()
     return jsonify({"run_id": run_id})
+
+
+@app.route("/patterns", methods=["GET"])
+def patterns():
+    summary = pattern_store.pattern_summary(
+        DebugController.APP_SETTINGS["SQLITE_DB_PATH"], DebugController.APP_SETTINGS["USER_PATTERNS_DB_PATH"])
+    summary["git_available"] = shutil.which("git") is not None
+    return jsonify(summary)
+
+
+@app.route("/mine", methods=["POST"])
+def mine():
+    """ Starts a mining job: `repos` (one or several, comma/space/newline separated) or
+    `popular` (how many of the most-starred Python repositories to take). """
+    try:
+        popular = int(request.form.get("popular") or 0)
+        max_mb = int(request.form.get("max_mb") or 300)
+        if popular:
+            if not 1 <= popular <= 50:
+                raise ValueError("Choose between 1 and 50 popular repositories.")
+            spec = {"popular": popular, "max_mb": max(1, max_mb)}
+        else:
+            spec = {"repos": parse_repo_list(request.form.get("repo", ""))}
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if shutil.which("git") is None:
+        return jsonify({"error": "Mining needs Git, which isn't installed on this computer. "
+                                 "Install it from https://git-scm.com/downloads and restart the app."}), 400
+    if not _MINE_LOCK.acquire(blocking=False):
+        return jsonify({"error": "A mining job is already running."}), 409
+    run_id = uuid.uuid4().hex
+    RUNS[run_id] = queue.Queue()
+    cancel_event = threading.Event()
+    RUN_CANCEL_EVENTS[run_id] = cancel_event
+    threading.Thread(target=_execute_mine, args=(run_id, RUNS[run_id], spec, cancel_event), daemon=True).start()
+    return jsonify({"run_id": run_id})
+
+
+@app.route("/popular", methods=["GET"])
+def popular():
+    """ Preview of what "mine popular repositories" would take. """
+    try:
+        count = min(max(int(request.args.get("count", 10)), 1), 50)
+        max_mb = max(1, int(request.args.get("max_mb", 300)))
+    except ValueError:
+        return jsonify({"error": "count and max_mb must be numbers"}), 400
+    already = [r["repo"] for r in pattern_store.pattern_summary(
+        DebugController.APP_SETTINGS["SQLITE_DB_PATH"], DebugController.APP_SETTINGS["USER_PATTERNS_DB_PATH"])["repos"]]
+    found, note = fetch_popular(count, max_mb, already)
+    return jsonify({"repos": found, "note": note})
 
 
 @app.route("/abort/<run_id>", methods=["POST"])
@@ -422,6 +792,19 @@ def download_ai_tests(run_id):
         csv_text,
         mimetype="text/csv",
         headers={"Content-Disposition": f'attachment; filename="abindebugger_ai_tests_{run_id[:8]}.csv"'},
+    )
+
+
+@app.route("/suite/<run_id>.csv", methods=["GET"])
+def download_suite(run_id):
+    kind = request.args.get("kind", "pruned")
+    stored = RUN_SUITES.get(run_id)
+    if stored is None or kind not in stored:
+        return jsonify({"error": "no analysed suite for this run_id (or expired)"}), 404
+    return Response(
+        stored[kind],
+        mimetype="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="abindebugger_{kind}_suite_{run_id[:8]}.csv"'},
     )
 
 

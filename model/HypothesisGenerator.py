@@ -87,36 +87,51 @@ class HypothesisGenerator():
         :rtype: Tuple[MatchingPatterns, int]
         """
         config = DebugController.APP_SETTINGS
+        import os
         import sqlite3
         import json
         db_path = config.get('SQLITE_DB_PATH', 'patterns.db')
+        # Patterns the user mined through the UI live in a separate database
+        # (see model/misc/pattern_store.py) so the shipped one stays read-only.
+        user_db_path = config.get('USER_PATTERNS_DB_PATH')
         try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-            cursor.execute("SELECT data FROM BugPatterns")
-            
             matching_patterns_dict = {}
-            for row in cursor.fetchall():
-                data = json.loads(row[0])
-                if data.get('bug_metadata', {}).get('hexdigest') == ast_node_hexdigest:
-                    fix_hexdigest = data.get('fix_metadata', {}).get('hexdigest')
-                    map_ids = data.get('fix_metadata', {}).get('map_ids', {})
-                    complexity = len(map_ids)
-                    
-                    if complexity <= self.max_complexity:
-                        if fix_hexdigest not in matching_patterns_dict:
-                            matching_patterns_dict[fix_hexdigest] = {
-                                '_id': fix_hexdigest,
-                                'fix_metadata': data.get('fix_metadata'),
-                                'bug_metadata': data.get('bug_metadata'),
-                                'available_identifiers': data.get('available_identifiers'),
-                                'commit_sha': data.get('commit_sha'),
-                                'complexity': complexity,
-                                'count_similar': 1
-                            }
-                        else:
-                            matching_patterns_dict[fix_hexdigest]['count_similar'] += 1
-                            
+
+            def collect(path: str) -> None:
+                conn = sqlite3.connect(path)
+                try:
+                    for row in conn.execute("SELECT data FROM BugPatterns"):
+                        data = json.loads(row[0])
+                        if data.get('bug_metadata', {}).get('hexdigest') == ast_node_hexdigest:
+                            fix_hexdigest = data.get('fix_metadata', {}).get('hexdigest')
+                            map_ids = data.get('fix_metadata', {}).get('map_ids', {})
+                            complexity = len(map_ids)
+
+                            if complexity <= self.max_complexity:
+                                if fix_hexdigest not in matching_patterns_dict:
+                                    matching_patterns_dict[fix_hexdigest] = {
+                                        '_id': fix_hexdigest,
+                                        'fix_metadata': data.get('fix_metadata'),
+                                        'bug_metadata': data.get('bug_metadata'),
+                                        'available_identifiers': data.get('available_identifiers'),
+                                        'commit_sha': data.get('commit_sha'),
+                                        'complexity': complexity,
+                                        'count_similar': 1
+                                    }
+                                else:
+                                    matching_patterns_dict[fix_hexdigest]['count_similar'] += 1
+                finally:
+                    conn.close()
+
+            collect(db_path)
+            if user_db_path and os.path.exists(user_db_path):
+                try:
+                    collect(user_db_path)
+                except sqlite3.OperationalError:
+                    # A damaged/empty user database must not take the shipped
+                    # patterns down with it.
+                    pass
+
             matching_patterns_list = list(matching_patterns_dict.values())
             matching_patterns_list.sort(key=lambda x: x['complexity'])
             
