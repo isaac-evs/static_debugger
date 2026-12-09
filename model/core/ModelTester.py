@@ -59,6 +59,7 @@ class ModelTester():
        self.func = None
        self.model = None
        self.influence_path = []
+       self.influence_scores = {}
        self.observation = []
        self.prev_observation = None
        self.debugger = debugger
@@ -144,8 +145,14 @@ class ModelTester():
        for i, test_case, expected_output, *input_args in self.test_suite.itertuples():
            AbinLogging.debugging_logger.info(f"Testing {test_case}...")
            try:
+               # Armed *before* the tracer is on: creating a threading.Timer runs
+               # Python code (Thread.__init__ -> WeakSet.add ...), and anything
+               # traced inside `with debugger` is recorded as coverage. The
+               # candidate filter matches functions by name only, so a target
+               # named `add` (or start/wait/run...) would pick up those stdlib
+               # lines as bogus bug candidates.
+               utils.start_test_timer(DebugController.TEST_TIMEOUT)
                with debugger:
-                   utils.start_test_timer(DebugController.TEST_TIMEOUT)
                    if self.func is None:
                        raise ImportError(f"""
                            Failed to import the given function {self.target_function} from the model {self.model.__name__}.
@@ -198,6 +205,7 @@ class ModelTester():
        self.observation = new_observation
        if not self.are_all_test_pass():
            self.influence_path = debugger.get_influence_path(self.model, self.func)
+           self.influence_scores = debugger.influence_scores
        return (self.observation, self.influence_path)
 
    def run_test(self, input_args) -> ExpectedOutput:

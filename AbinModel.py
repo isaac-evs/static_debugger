@@ -4,7 +4,7 @@ This is the model representation of the MVC software pattern.
 """
 import sys
 import threading
-from typing import List, NamedTuple, Optional, Type, Tuple, Union
+from typing import Callable, Dict, List, NamedTuple, Optional, Type, Tuple, Union
 from types import TracebackType
 from model.core.ModelTester import TestCase, Observation, InfluencePath, Behavior
 from model.HypothesisTester import HypothesisTester
@@ -83,6 +83,11 @@ class AbinModel():
         self.hypotheses_generator = generator
         self.evaluation_engine = EvaluationEngine(function_name, test_suite, tester)
         self.cancel_event: Optional[threading.Event] = None
+        # Called as on_localization(source_lines, influence_path, scores) right
+        # after the first fault localization of the original program (depth 0),
+        # i.e. before any hypothesis is tried. `source_lines` is the normalized
+        # source the line numbers refer to, not the file as written.
+        self.on_localization: Optional[Callable[[List[str], list, Dict], None]] = None
 
     def _is_cancelled(self) -> bool:
         """ :rtype: bool """
@@ -170,6 +175,8 @@ class AbinModel():
             model_src_code = localizator.model_src
             if localizator.are_all_test_pass():
                 behavior = Behavior.Valid
+        if depth == 0 and self.on_localization is not None and influence_path:
+            self.on_localization(model_src_code, influence_path, localizator.influence_scores)
         AbinLogging.debugging_logger.info(f"""
                 Observations:
                 {prev_observation}

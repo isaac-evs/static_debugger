@@ -38,6 +38,13 @@ hiddenimports = [
     "model.EvaluationEngine",
     "model.abstractor.NodeMapper",
     "model.misc.generate_test_cases",
+    "model.misc.mutation_testing",
+    "model.misc.suite_analysis",
+    "model.misc.test_detection",
+    "model.misc.secrets_store",
+    "model.misc.test_estimator",
+    "model.misc.mining_jobs",
+    "model.misc.popular_repos",
 ]
 
 # pandas/anthropic/pydantic all do dynamic/optional imports PyInstaller's

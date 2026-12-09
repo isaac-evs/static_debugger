@@ -8,7 +8,7 @@ import requests
 import json
 import re
 import os
-from typing import Dict, Tuple, Any, List
+from typing import Callable, Dict, Optional, Tuple, Any, List
 
 from model.abstractor.Bugfix import Bugfix
 import logger as AbinLogging
@@ -162,13 +162,17 @@ def commitFilesInspect(commits_files: list) -> Tuple[list, dict]:
 
   return (bugfix_files, bugfix_metadata)
 
-def mineBugCommitsFromRepo(owner: str, name: str, process_meta_data: str = "") -> Tuple[dict, List]:
+def mineBugCommitsFromRepo(owner: str, name: str, process_meta_data: str = "",
+                           should_stop: Optional[Callable[[], bool]] = None) -> Tuple[dict, List]:
   """ This function carries out the mining process from the given repository.
 
   :param owner: The owner of the repository.
   :type  owner: str
   :param name: The name of the repository.
   :type name: str
+  :param should_stop: Polled once per commit; when it returns True the scan
+      ends early (the partial result is still returned, and flagged with
+      repo_data['stopped_early']) -- lets a UI cancel a long scan.
   :returns: A JSON String that represents the repository's metadata
   along with the bugfixing commits.
   :rtype: dict
@@ -194,6 +198,9 @@ def mineBugCommitsFromRepo(owner: str, name: str, process_meta_data: str = "") -
 
   count_commits = 0
   for commit in commits:
+    if should_stop is not None and should_stop():
+      repo_data['stopped_early'] = True
+      break
     count_commits += 1
     commit_sha = commit.hash
     message = commit.msg
